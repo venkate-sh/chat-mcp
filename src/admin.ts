@@ -159,34 +159,56 @@ header.top{display:flex;align-items:center;justify-content:space-between;gap:12p
 .pill.send{background:var(--clay-soft);border-color:transparent;color:var(--clay-strong)}
 .pill.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
 .pill.bad{background:var(--clay-soft);border-color:transparent;color:var(--clay-strong)}
-.section{padding:14px 20px 16px;border-bottom:1px solid var(--line)}
-.section:last-child{border-bottom:0}
-.section h3{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 8px}
-.item{display:flex;align-items:center;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
-.item:first-of-type{border-top:0}
-.item .grow{flex:1;min-width:0}
-.item .title{color:var(--ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.item .sub{font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.actions{display:flex;gap:6px;flex:none}
+.section{padding:6px 20px 10px}
+.section h3{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:10px 0 4px}
+.chat{border-top:1px solid var(--line)}
+.chat:first-of-type{border-top:0}
+.chat-row{display:flex;align-items:center;gap:6px;padding:8px 0}
+.toggle{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:4px 6px;margin-left:-6px;border:0;border-radius:9px;background:none;text-align:left;color:inherit}
+.toggle:hover{background:var(--surface-2)}
+.toggle:focus-visible,.ib:focus-visible{outline:2px solid var(--clay);outline-offset:1px}
+.chev{flex:none;color:var(--muted);transition:transform .15s}
+.toggle[aria-expanded=true] .chev{transform:rotate(90deg)}
+.grow{flex:1;min-width:0}
+.title{color:var(--ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:8px}
+.sub{font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.count{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--muted)}
+.count.on{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+.count.warn{background:var(--clay-soft);border-color:transparent;color:var(--clay-strong)}
+.actions{display:flex;gap:4px;flex:none}
 button{font:inherit;cursor:pointer}
-.b{font-size:13px;font-weight:500;padding:6px 11px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--text)}
-.b:hover{background:var(--surface-2)}
-.b:disabled{opacity:.5;cursor:default}
-.b.danger{color:var(--clay-strong)}
-.b.danger:hover{background:var(--clay-soft);border-color:transparent}
-.b.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.empty{font-size:13.5px;color:var(--muted);padding:6px 0}
-form.add{display:grid;grid-template-columns:1fr;gap:8px;margin-top:10px;padding:12px;border:1px dashed var(--line-strong);border-radius:12px}
-form.add .row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-select,input[type=url]{font:inherit;font-size:14px;padding:8px 10px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);min-width:0}
-input[type=url]{flex:1 1 260px}
+.ib{width:34px;height:34px;display:inline-grid;place-items:center;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--text);padding:0}
+.ib:hover{background:var(--surface-2)}
+.ib:disabled{opacity:.45;cursor:default}
+.ib.danger{color:var(--clay-strong)}
+.ib.danger:hover{background:var(--clay-soft);border-color:transparent}
+.ib.sm{width:30px;height:30px;border-radius:8px}
+.ib.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.ib svg{width:16px;height:16px}
+.ib.spin svg{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.panel{margin:0 0 12px 30px;padding:10px 12px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.hook{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+.hook:first-of-type{border-top:0}
+.hook .title{font-weight:500;font-size:13.5px}
+.add-btn{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500;padding:5px 10px;border-radius:8px;border:1px solid var(--line-strong);background:var(--surface);color:var(--text);text-transform:none;letter-spacing:0}
+.add-btn:hover{background:var(--surface)}
+.add-btn svg{width:14px;height:14px}
+.pill{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:var(--muted)}
+.pill.send{background:var(--clay-soft);border-color:transparent;color:var(--clay-strong)}
+.pill.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+.pill.bad{background:var(--clay-soft);border-color:transparent;color:var(--clay-strong)}
+.empty{font-size:13px;color:var(--muted);padding:6px 0}
+form.add{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;padding-top:10px;border-top:1px dashed var(--line-strong)}
+input[type=url]{font:inherit;font-size:14px;padding:7px 10px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);min-width:0;flex:1 1 240px}
 label.chk{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px}
-.secret{margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--ok-soft);font-size:13px;color:var(--text);word-break:break-all}
+.secret{margin-top:6px;padding:8px 10px;border-radius:9px;background:var(--ok-soft);font-size:12.5px;color:var(--text);word-break:break-all;white-space:normal}
 .secret code{background:transparent;border:0;padding:0}
-.err{margin-top:8px;font-size:13px;color:var(--clay-strong)}
+.err{flex-basis:100%;font-size:13px;color:var(--clay-strong)}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;box-shadow:var(--shadow)}
 .intro{color:var(--muted);font-size:14px;margin:-12px 0 26px}
-@media (max-width:560px){.conn-head{flex-direction:column}.item{flex-wrap:wrap}.actions{width:100%;justify-content:flex-end}}
+@media (max-width:560px){.conn-head{flex-direction:column}.panel{margin-left:0}}
 </style></head>
 <body><main class="shell">
 <header class="top">
@@ -230,6 +252,75 @@ async function load() {
   render()
 }
 
+// Lucide-style icons (stroke, currentColor).
+const svg = d => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>'
+const ICON = {
+  chevron: svg('<path d="m9 18 6-6-6-6"/>'),
+  sync: svg('<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>'),
+  remove: svg('<circle cx="12" cy="12" r="10"/><path d="M8 12h8"/>'),
+  trash: svg('<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'),
+  test: svg('<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>'),
+  enable: svg('<polygon points="6 3 20 12 6 21 6 3"/>'),
+  plus: svg('<path d="M5 12h14"/><path d="M12 5v14"/>'),
+  check: svg('<path d="M20 6 9 17l-5-5"/>'),
+  x: svg('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
+  stopSend: svg('<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>'),
+  unplug: svg('<path d="m19 5 3-3"/><path d="m2 22 3-3"/><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"/><path d="M7.5 13.5 10 11"/><path d="M10.5 16.5 13 14"/><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"/>'),
+  hook: svg('<path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>'),
+}
+/** An icon-only button: the label is the tooltip and what screen readers announce. */
+const ib = (icon, label, attrs, cls = '') =>
+  '<button type="button" class="ib ' + cls + '" title="' + esc(label) + '" aria-label="' + esc(label) + '" ' + attrs + '>' + icon + '</button>'
+
+const expanded = new Set() // "grant|chat" rows that are open
+const adding = new Set()   // rows whose add-webhook form is open
+const rowKey = (g, ch) => g + '|' + ch
+
+function hookRow(w) {
+  const pill = w.status === 'active' ? '<span class="pill ok">active</span>' : '<span class="pill bad">' + esc(w.status) + '</span>'
+  const sub = pill + (w.include_own ? ' · incl. my messages' : '') + ' · last delivery ' + esc(ago(w.last_delivered_at)) + (w.last_error ? ' · ' + esc(w.last_error) : '')
+  return '<div class="hook"><div class="grow"><div class="title" title="' + esc(w.url) + '">' + esc(w.url) + '</div><div class="sub">' + sub + '</div>' +
+    (revealed[w.id] ? '<div class="secret">Signing secret (shown once): <code>' + esc(revealed[w.id]) + '</code></div>' : '') + '</div>' +
+    '<div class="actions">' +
+    (w.status === 'disabled' ? ib(ICON.enable, 'Re-enable webhook', 'data-act="enable" data-hook="' + w.id + '"', 'sm') : '') +
+    ib(ICON.test, 'Send a test ping', 'data-act="test" data-hook="' + w.id + '"', 'sm') +
+    ib(ICON.trash, 'Delete webhook', 'data-act="delete-hook" data-hook="' + w.id + '"', 'sm danger') +
+    '</div></div>'
+}
+
+function chatRow(c, ch) {
+  const key = rowKey(c.id, ch.id)
+  const open = expanded.has(key)
+  const hooks = c.webhooks.filter(w => w.chat_id === ch.id)
+  const failing = hooks.some(w => w.status !== 'active')
+  const count = hooks.length
+    ? '<span class="count ' + (failing ? 'warn' : 'on') + '" title="' + hooks.length + ' webhook' + (hooks.length === 1 ? '' : 's') + '">' + ICON.hook.replace('<svg', '<svg width="11" height="11"') + hooks.length + '</span>'
+    : ''
+  const panel = open
+    ? '<div class="panel" id="panel-' + esc(key) + '"><div class="panel-head"><span>Webhooks</span>' +
+      (adding.has(key) ? '' : '<button type="button" class="add-btn" data-act="add-open" data-key="' + esc(key) + '">' + ICON.plus + 'Add webhook</button>') + '</div>' +
+      (hooks.length ? hooks.map(hookRow).join('') : '<p class="empty">No webhooks for this chat.</p>') +
+      (adding.has(key)
+        ? '<form class="add" data-grant="' + c.id + '" data-chat="' + esc(ch.id) + '" data-key="' + esc(key) + '">' +
+          '<input type="url" name="url" placeholder="https://… (http only for localhost / tailnet)" required aria-label="Webhook URL">' +
+          '<label class="chk"><input type="checkbox" name="include_own"> Include my messages</label>' +
+          '<button type="submit" class="ib sm primary" title="Add webhook" aria-label="Add webhook">' + ICON.check + '</button>' +
+          ib(ICON.x, 'Cancel', 'data-act="add-cancel" data-key="' + esc(key) + '"', 'sm') +
+          '<div class="err" hidden></div></form>'
+        : '') +
+      '</div>'
+    : ''
+  return '<div class="chat"><div class="chat-row">' +
+    '<button type="button" class="toggle" data-act="toggle" data-key="' + esc(key) + '" aria-expanded="' + open + '" aria-controls="panel-' + esc(key) + '">' +
+    '<span class="chev">' + ICON.chevron.replace('<svg', '<svg width="16" height="16"') + '</span>' +
+    '<span class="grow"><span class="title"><span style="overflow:hidden;text-overflow:ellipsis">' + esc(ch.name) + '</span>' + count + '</span>' +
+    '<span class="sub" style="display:block">' + esc(ch.kind) + ' · ' + ch.stored + ' stored · last message ' + esc(ago(ch.last_message_at)) + '</span></span></button>' +
+    '<div class="actions">' +
+    ib(ICON.sync, 'Fetch older messages from your phone', 'data-act="sync" data-chat="' + esc(ch.id) + '"') +
+    ib(ICON.remove, 'Remove this chat from the agent', 'data-act="remove-chat" data-grant="' + c.id + '" data-chat="' + esc(ch.id) + '" data-name="' + esc(ch.name) + '"', 'danger') +
+    '</div></div>' + panel + '</div>'
+}
+
 function render() {
   $('#viewer').textContent = data.viewer ? 'Signed in as ' + data.viewer : ''
   const wa = data.whatsapp
@@ -241,42 +332,33 @@ function render() {
   $('#wa').innerHTML = '<span class="dot ' + (ok ? 'ok' : wa.status === 'stopped' ? 'bad' : '') + '"></span><span>' + esc(label) + '</span>'
 
   if (!data.connections.length) { $('#list').innerHTML = '<p class="empty">No agents are connected.</p>'; return }
-  $('#list').innerHTML = data.connections.map(c => {
-    const chatName = id => (c.chats.find(x => x.id === id) || {}).name || id.split('@')[0]
-    const chats = c.chats.map(ch =>
-      '<div class="item"><div class="grow"><div class="title">' + esc(ch.name) + '</div><div class="sub">' +
-      esc(ch.kind) + ' · ' + ch.stored + ' stored · last message ' + esc(ago(ch.last_message_at)) + '</div></div>' +
-      '<div class="actions"><button class="b" data-act="sync" data-chat="' + esc(ch.id) + '" title="Fetch older messages from your phone">Sync</button>' +
-      '<button class="b danger" data-act="remove-chat" data-grant="' + c.id + '" data-chat="' + esc(ch.id) + '" data-name="' + esc(ch.name) + '">Remove</button></div></div>'
-    ).join('')
-    const hooks = c.webhooks.length ? c.webhooks.map(w => {
-      const pill = w.status === 'active' ? '<span class="pill ok">active</span>' : '<span class="pill bad">' + w.status + '</span>'
-      const sub = esc(chatName(w.chat_id)) + (w.include_own ? ' · incl. own' : '') + ' · last delivery ' + esc(ago(w.last_delivered_at)) + (w.last_error ? ' · ' + esc(w.last_error) : '')
-      return '<div class="item"><div class="grow"><div class="title">' + esc(w.url) + '</div><div class="sub">' + pill + ' ' + sub + '</div>' +
-        (revealed[w.id] ? '<div class="secret">Signing secret (shown once): <code>' + esc(revealed[w.id]) + '</code></div>' : '') + '</div>' +
-        '<div class="actions">' + (w.status === 'disabled' ? '<button class="b" data-act="enable" data-hook="' + w.id + '">Re-enable</button>' : '') +
-        '<button class="b" data-act="test" data-hook="' + w.id + '">Test</button>' +
-        '<button class="b danger" data-act="delete-hook" data-hook="' + w.id + '">Delete</button></div></div>'
-    }).join('') : '<p class="empty">No webhooks.</p>'
-    const form = '<form class="add" data-grant="' + c.id + '"><div class="row2"><select name="chat_id" aria-label="Chat">' +
-      c.chats.map(ch => '<option value="' + esc(ch.id) + '">' + esc(ch.name) + '</option>').join('') + '</select>' +
-      '<input type="url" name="url" placeholder="https://… (http only for localhost / tailnet)" required aria-label="Webhook URL"></div>' +
-      '<div class="row2"><label class="chk"><input type="checkbox" name="include_own"> Include my own messages</label><span style="flex:1"></span>' +
-      '<button class="b primary" type="submit">Add webhook</button></div><div class="err" hidden></div></form>'
-    return '<section class="card conn"><div class="conn-head"><div><h2>' + esc(c.client) + '</h2><div class="meta">' +
-      '<span>Connected ' + esc(ago(c.created_at)) + '</span><span>Last active ' + esc(ago(c.last_active_at)) + '</span>' +
-      (c.can_send ? '<span class="pill send">can send</span>' : '<span class="pill">read only</span>') + '</div></div>' +
-      '<div class="actions">' + (c.can_send ? '<button class="b" data-act="stop-send" data-grant="' + c.id + '" data-name="' + esc(c.client) + '">Turn off sending</button>' : '') +
-      '<button class="b danger" data-act="revoke" data-grant="' + c.id + '" data-name="' + esc(c.client) + '">Disconnect</button></div></div>' +
-      '<div class="section"><h3>Chats · ' + c.chats.length + '</h3>' + chats + '</div>' +
-      '<div class="section"><h3>Webhooks · ' + c.webhooks.length + '</h3>' + hooks + form + '</div></section>'
-  }).join('')
+  // Keep a half-typed webhook URL across refreshes.
+  const drafts = {}
+  document.querySelectorAll('form.add').forEach(f => (drafts[f.dataset.key] = { url: f.url.value, own: f.include_own.checked }))
+  $('#list').innerHTML = data.connections.map(c =>
+    '<section class="card conn"><div class="conn-head"><div><h2>' + esc(c.client) + '</h2><div class="meta">' +
+    '<span>Connected ' + esc(ago(c.created_at)) + '</span><span>Last active ' + esc(ago(c.last_active_at)) + '</span>' +
+    (c.can_send ? '<span class="pill send">can send</span>' : '<span class="pill">read only</span>') + '</div></div>' +
+    '<div class="actions">' +
+    (c.can_send ? ib(ICON.stopSend, 'Turn off sending', 'data-act="stop-send" data-grant="' + c.id + '" data-name="' + esc(c.client) + '"') : '') +
+    ib(ICON.unplug, 'Disconnect this agent', 'data-act="revoke" data-grant="' + c.id + '" data-name="' + esc(c.client) + '"', 'danger') +
+    '</div></div>' +
+    '<div class="section"><h3>Chats · ' + c.chats.length + '</h3>' + c.chats.map(ch => chatRow(c, ch)).join('') + '</div></section>'
+  ).join('')
+  document.querySelectorAll('form.add').forEach(f => {
+    const d = drafts[f.dataset.key]
+    if (d) { f.url.value = d.url; f.include_own.checked = d.own }
+  })
 }
 
 document.addEventListener('click', async e => {
   const b = e.target.closest('button[data-act]')
   if (!b) return
-  const { act, grant, chat, hook, name } = b.dataset
+  const { act, grant, chat, hook, name, key } = b.dataset
+  // Local UI state: no request.
+  if (act === 'toggle') { expanded.has(key) ? expanded.delete(key) : expanded.add(key); render(); return }
+  if (act === 'add-open') { adding.add(key); render(); document.querySelector('form.add[data-key="' + CSS.escape(key) + '"] input[type=url]')?.focus(); return }
+  if (act === 'add-cancel') { adding.delete(key); render(); return }
   try {
     if (act === 'revoke') {
       if (!confirm('Disconnect ' + name + '? It loses access immediately, its webhooks are deleted, and messages no other agent can read are deleted.')) return
@@ -288,7 +370,7 @@ document.addEventListener('click', async e => {
       if (!confirm('Remove ' + name + ' from this agent? Its webhooks for this chat are deleted, and the chat can only be added back by reconnecting the agent.')) return
       await api('/admin/api/connections/' + grant + '/remove-chat', { chat_id: chat }); toast('Removed ' + name)
     } else if (act === 'sync') {
-      b.disabled = true
+      b.disabled = true; b.classList.add('spin')
       await api('/admin/api/sync', { chat_id: chat }); toast('Fetching history. Keep WhatsApp open on your phone.')
       setTimeout(load, 8000)
     } else if (act === 'delete-hook') {
@@ -301,7 +383,7 @@ document.addEventListener('click', async e => {
       const r = await api('/admin/api/webhooks/' + hook + '/test'); toast('Ping ' + r.ping)
     }
     await load()
-  } catch (err) { toast(err.message); b.disabled = false }
+  } catch (err) { toast(err.message); b.disabled = false; b.classList.remove('spin') }
 })
 
 document.addEventListener('submit', async e => {
@@ -312,14 +394,15 @@ document.addEventListener('submit', async e => {
   const btn = f.querySelector('button[type=submit]'); btn.disabled = true
   try {
     const r = await api('/admin/api/connections/' + f.dataset.grant + '/webhooks', {
-      chat_id: f.chat_id.value, url: f.url.value, include_own: f.include_own.checked,
+      chat_id: f.dataset.chat, url: f.url.value, include_own: f.include_own.checked,
     })
     revealed[r.id] = r.secret
+    adding.delete(f.dataset.key)
     toast(r.ping === 'delivered' ? 'Webhook added; test ping delivered' : 'Webhook added; test ping ' + r.ping)
     await load()
   } catch (x) { err.textContent = x.message; err.hidden = false; btn.disabled = false }
 })
 
 load()
-setInterval(() => { if (!document.hidden && !document.querySelector('form.add input:focus')) load() }, 15000)
+setInterval(() => { if (!document.hidden && !document.querySelector('form.add input:focus')) load() }, 15000) // drafts survive via render()
 </script></body></html>`
