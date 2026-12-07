@@ -8,6 +8,8 @@ await $`mkdir -p ${DATA_DIR}`
 export const db = new Database(`${DATA_DIR}/whatsapp.db`, { create: true, strict: true })
 db.run('PRAGMA journal_mode = WAL')
 db.run('PRAGMA foreign_keys = ON')
+// Overwrite deleted rows on disk, so purged messages don't linger in free pages.
+db.run('PRAGMA secure_delete = ON')
 
 db.run(`
   CREATE TABLE IF NOT EXISTS chats (
@@ -82,6 +84,17 @@ function addColumn(table: string, column: string, def: string) {
 }
 addColumn('chats', 'is_business', 'INTEGER NOT NULL DEFAULT 0')
 addColumn('contacts', 'verified_name', 'TEXT')
+// Media is never downloaded ahead of time; these describe it so an agent can decide to fetch it.
+addColumn('messages', 'media_mime', 'TEXT')
+addColumn('messages', 'media_size', 'INTEGER')
+addColumn('messages', 'media_seconds', 'INTEGER')
+addColumn('messages', 'media_name', 'TEXT')
+// Key of the newest message seen in each chat (no content). The phone needs a real message as the anchor
+// when we ask it for history, and we don't keep messages for chats nobody has been granted.
+addColumn('chats', 'anchor_id', 'TEXT')
+addColumn('chats', 'anchor_jid', 'TEXT')
+addColumn('chats', 'anchor_from_me', 'INTEGER')
+addColumn('chats', 'anchor_ts', 'INTEGER')
 
 /** Message types only WhatsApp Business accounts can send. */
 export const BUSINESS_MESSAGE_TYPES = ['template', 'interactive', 'buttons', 'list', 'highlyStructured', 'product', 'order', 'invoice']
@@ -91,6 +104,67 @@ db.run(
 )
 
 export type ChatKind = 'dm' | 'group' | 'newsletter' | 'status' | 'broadcast'
+
+// ---- grants decide what is stored ----
+
+/**
+ * A grant is live while it is not revoked and something can still use it: an unexpired token, or an
+ * authorization code that hasn't been exchanged yet. Anything else is a disconnected agent.
+ */
+const LIVE_GRANT = `g.revoked_at IS NULL AND (
+  EXISTS (SELECT 1 FROM tokens t WHERE t.grant_id = g.id AND t.expires_at > unixepoch()) OR
+  EXISTS (SELECT 1 FROM auth_codes a WHERE a.grant_id = g.id AND a.expires_at > unixepoch()))`
+
+const LIVE_CHATS = `SELECT gc.chat_id FROM grant_chats gc JOIN grants g ON g.id = gc.grant_id WHERE ${LIVE_GRANT}`
+
+const isStoredStmt = db.prepare<{ ok: number }, [string]>(`SELECT 1 AS ok WHERE ? IN (${LIVE_CHATS})`)
+
+/** Messages are only kept for chats that a live grant covers. */
+export function isStoredChat(chatId: string): boolean {
+  return !!isStoredStmt.get(chatId)
+}
+
+/** Chats shared with at least one live agent connection. */
+export function grantedChatIds(): string[] {
+  return db
+    .query<{ chat_id: string }, []>(`SELECT DISTINCT chat_id FROM (${LIVE_CHATS})`)
+    .all()
+    .map(r => r.chat_id)
+}
+
+/** Deletes messages of every chat no live grant covers. Returns how many were removed. */
+export function purgeUngrantedMessages(): number {
+  const { changes } = db.run(`DELETE FROM messages WHERE chat_id NOT IN (${LIVE_CHATS})`)
+  if (changes) db.run('PRAGMA wal_checkpoint(TRUNCATE)') // drop old copies of those pages from the WAL too
+  return changes
+}
+
+/** Marks grants that nothing can use any more (tokens expired, code never exchanged) as revoked. */
+export function expireDeadGrants(): string[] {
+  const dead = db
+    .query<{ id: string }, []>(`SELECT g.id FROM grants g WHERE g.revoked_at IS NULL AND NOT (${LIVE_GRANT})`)
+    .all()
+    .map(r => r.id)
+  for (const id of dead) db.run('UPDATE grants SET revoked_at = unixepoch() WHERE id = ?', [id])
+  return dead
+}
+
+/** Disconnects an agent: revoke the grant, drop its tokens and delete messages no other grant needs. */
+export function revokeGrant(id: string): boolean {
+  const { changes } = db.run('UPDATE grants SET revoked_at = unixepoch() WHERE id = ? AND revoked_at IS NULL', [id])
+  db.run('DELETE FROM tokens WHERE grant_id = ?', [id])
+  db.run('DELETE FROM auth_codes WHERE grant_id = ?', [id])
+  purgeUngrantedMessages()
+  return changes > 0
+}
+
+/** Expire dead grants and purge what they leave behind. Run at startup and periodically. */
+export function sweep(): { expired: string[]; purged: number } {
+  const expired = expireDeadGrants()
+  db.run('DELETE FROM tokens WHERE expires_at <= unixepoch()')
+  db.run('DELETE FROM auth_codes WHERE expires_at <= unixepoch()')
+  return { expired, purged: purgeUngrantedMessages() }
+}
 
 export type StoredMessage = {
   chatId: string
@@ -103,24 +177,60 @@ export type StoredMessage = {
   text: string | null
   quotedId: string | null
   raw: string
+  media?: MediaInfo | null
 }
 
+export type MediaInfo = { mime: string | null; size: number | null; seconds: number | null; name: string | null }
+
 const insertMessage = db.prepare(`
-  INSERT INTO messages (chat_id, id, sender_id, sender_name, from_me, ts, type, text, quoted_id, raw)
-  VALUES ($chatId, $id, $senderId, $senderName, $fromMe, $ts, $type, $text, $quotedId, $raw)
+  INSERT INTO messages (chat_id, id, sender_id, sender_name, from_me, ts, type, text, quoted_id, raw,
+                        media_mime, media_size, media_seconds, media_name)
+  VALUES ($chatId, $id, $senderId, $senderName, $fromMe, $ts, $type, $text, $quotedId, $raw,
+          $mediaMime, $mediaSize, $mediaSeconds, $mediaName)
   ON CONFLICT (chat_id, id) DO UPDATE SET
     sender_name = COALESCE(excluded.sender_name, sender_name),
-    type = excluded.type, text = excluded.text, quoted_id = excluded.quoted_id, raw = excluded.raw
+    type = excluded.type, text = excluded.text, quoted_id = excluded.quoted_id, raw = excluded.raw,
+    media_mime = excluded.media_mime, media_size = excluded.media_size,
+    media_seconds = excluded.media_seconds, media_name = excluded.media_name
 `)
 
-const touchChat = db.prepare(`
-  INSERT INTO chats (id, kind, last_message_at) VALUES ($id, $kind, $ts)
-  ON CONFLICT (id) DO UPDATE SET last_message_at = MAX(COALESCE(last_message_at, 0), excluded.last_message_at)
+const touchChatStmt = db.prepare(`
+  INSERT INTO chats (id, kind, last_message_at, anchor_id, anchor_jid, anchor_from_me, anchor_ts)
+  VALUES ($id, $kind, $ts, $anchorId, $anchorJid, $anchorFromMe, $ts)
+  ON CONFLICT (id) DO UPDATE SET
+    last_message_at = MAX(COALESCE(last_message_at, 0), excluded.last_message_at),
+    anchor_id = CASE WHEN excluded.anchor_ts >= COALESCE(anchor_ts, 0) THEN excluded.anchor_id ELSE anchor_id END,
+    anchor_jid = CASE WHEN excluded.anchor_ts >= COALESCE(anchor_ts, 0) THEN excluded.anchor_jid ELSE anchor_jid END,
+    anchor_from_me = CASE WHEN excluded.anchor_ts >= COALESCE(anchor_ts, 0) THEN excluded.anchor_from_me ELSE anchor_from_me END,
+    anchor_ts = MAX(COALESCE(anchor_ts, 0), excluded.anchor_ts)
 `)
 
-export function saveMessage(m: StoredMessage, kind: ChatKind) {
-  insertMessage.run({ ...m, fromMe: m.fromMe ? 1 : 0 })
-  touchChat.run({ id: m.chatId, kind, ts: m.ts })
+/** Records that a message exists in a chat (ordering + history anchor), without storing its content. */
+export function touchChat(chatId: string, kind: ChatKind, ts: number, key: { id: string; remoteJid: string; fromMe: boolean }) {
+  touchChatStmt.run({ id: chatId, kind, ts, anchorId: key.id, anchorJid: key.remoteJid, anchorFromMe: key.fromMe ? 1 : 0 })
+}
+
+export function saveMessage(m: StoredMessage) {
+  const { media, ...rest } = m
+  insertMessage.run({
+    ...rest,
+    fromMe: m.fromMe ? 1 : 0,
+    mediaMime: media?.mime ?? null,
+    mediaSize: media?.size ?? null,
+    mediaSeconds: media?.seconds ?? null,
+    mediaName: media?.name ?? null,
+  })
+}
+
+/** Newest message key seen in a chat, kept even when its messages aren't stored. */
+export function chatAnchor(chatId: string): { id: string; remoteJid: string; fromMe: boolean; ts: number } | null {
+  const r = db
+    .query<{ anchor_id: string | null; anchor_jid: string | null; anchor_from_me: number | null; anchor_ts: number | null }, [string]>(
+      'SELECT anchor_id, anchor_jid, anchor_from_me, anchor_ts FROM chats WHERE id = ?',
+    )
+    .get(chatId)
+  if (!r?.anchor_id || !r.anchor_ts) return null
+  return { id: r.anchor_id, remoteJid: r.anchor_jid ?? chatId, fromMe: !!r.anchor_from_me, ts: r.anchor_ts }
 }
 
 export function editMessage(chatId: string, id: string, text: string | null) {
@@ -228,10 +338,8 @@ export function isShareableChat(id: string): boolean {
   return !!db.query("SELECT 1 FROM chats WHERE id = ? AND kind IN ('dm', 'group', 'newsletter')").get(id)
 }
 
-export function syncStats() {
-  return db.query<{ chats: number; messages: number }, []>(
-    "SELECT (SELECT COUNT(*) FROM chats WHERE kind IN ('dm', 'group', 'newsletter')) AS chats, (SELECT COUNT(*) FROM messages) AS messages",
-  ).get()!
+export function shareableChatCount(): number {
+  return db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM chats WHERE kind IN ('dm', 'group', 'newsletter')").get()!.n
 }
 
 export function listGrantChats(grantId: string): ChatRow[] {
@@ -252,19 +360,40 @@ export type MessageRow = {
   quoted_id: string | null
   edited: number
   deleted: number
+  media_mime: string | null
+  media_size: number | null
+  media_seconds: number | null
+  media_name: string | null
 }
 
 const messageSelect = `
   SELECT m.id, m.chat_id,
          CASE WHEN m.from_me THEN 'me' ELSE COALESCE(ct.saved_name, m.sender_name, ct.push_name, m.sender_id) END AS sender,
-         m.from_me, m.ts, m.type, m.text, m.quoted_id, m.edited, m.deleted
+         m.from_me, m.ts, m.type, m.text, m.quoted_id, m.edited, m.deleted,
+         m.media_mime, m.media_size, m.media_seconds, m.media_name
   FROM messages m LEFT JOIN contacts ct ON ct.id = m.sender_id`
 
-export function getMessages(chatId: string, opts: { limit: number; before?: number; after?: number }): MessageRow[] {
-  const rows = db.query<MessageRow, [string, number, number, number]>(
-    `${messageSelect} WHERE m.chat_id = ? AND m.ts < ? AND m.ts > ? ORDER BY m.ts DESC LIMIT ?`,
-  ).all(chatId, opts.before ?? Number.MAX_SAFE_INTEGER, opts.after ?? -1, opts.limit)
+/** A position in a chat. Messages are ordered by (ts, id) so that ones sharing a second still have a fixed order. */
+export type MessageKey = { ts: number; id: string }
+
+/**
+ * The newest `limit` messages in the window, returned in chronological order. `before` is either a timestamp
+ * (strictly earlier) or a message position (strictly earlier in (ts, id) order, so paging never skips or repeats).
+ */
+export function getMessages(chatId: string, opts: { limit: number; before?: number | MessageKey; after?: number }): MessageRow[] {
+  const b = typeof opts.before === 'object' ? opts.before : { ts: opts.before ?? Number.MAX_SAFE_INTEGER, id: '' }
+  const rows = db.query<MessageRow, [string, number, number, string, number, number]>(
+    `${messageSelect} WHERE m.chat_id = ? AND (m.ts < ? OR (m.ts = ? AND m.id < ?)) AND m.ts > ?
+     ORDER BY m.ts DESC, m.id DESC LIMIT ?`,
+  ).all(chatId, b.ts, b.ts, b.id, opts.after ?? -1, opts.limit)
   return rows.reverse()
+}
+
+/** Whether any stored message comes before `key` (and after `after`, if given). */
+export function hasStoredBefore(chatId: string, key: MessageKey, after?: number): boolean {
+  return !!db
+    .query('SELECT 1 FROM messages WHERE chat_id = ? AND (ts < ? OR (ts = ? AND id < ?)) AND ts > ? LIMIT 1')
+    .get(chatId, key.ts, key.ts, key.id, after ?? -1)
 }
 
 export function searchMessages(chatIds: string[], query: string, limit: number): MessageRow[] {
@@ -287,7 +416,7 @@ export function messageCount(chatId: string): number {
 export function oldestMessage(chatId: string): { id: string; fromMe: boolean; ts: number; remoteJid: string } | null {
   const row = db
     .query<{ id: string; from_me: number; ts: number; raw: string | null }, [string]>(
-      'SELECT id, from_me, ts, raw FROM messages WHERE chat_id = ? ORDER BY ts ASC LIMIT 1',
+      'SELECT id, from_me, ts, raw FROM messages WHERE chat_id = ? ORDER BY ts ASC, id ASC LIMIT 1',
     )
     .get(chatId)
   if (!row) return null
@@ -299,12 +428,11 @@ export function chatKindOf(chatId: string): ChatKind | null {
   return db.query<{ kind: ChatKind }, [string]>('SELECT kind FROM chats WHERE id = ?').get(chatId)?.kind ?? null
 }
 
-/** Chats shared with at least one active agent connection. */
-export function grantedChatIds(): string[] {
-  return db
-    .query<{ chat_id: string }, []>(
-      'SELECT DISTINCT gc.chat_id FROM grant_chats gc JOIN grants g ON g.id = gc.grant_id WHERE g.revoked_at IS NULL',
-    )
-    .all()
-    .map(r => r.chat_id)
+/** The stored WhatsApp message, as Baileys JSON (used to download its media). */
+export function rawMessage(chatId: string, id: string): string | null {
+  return db.query<{ raw: string | null }, [string, string]>('SELECT raw FROM messages WHERE chat_id = ? AND id = ?').get(chatId, id)?.raw ?? null
+}
+
+export function updateRawMessage(chatId: string, id: string, raw: string) {
+  db.run('UPDATE messages SET raw = ? WHERE chat_id = ? AND id = ?', [raw, chatId, id])
 }

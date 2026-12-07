@@ -1,0 +1,15 @@
+// Runs before any test imports src/: point the server at a throwaway data dir and a free port, and make
+// history requests fast so tests don't wait on production pacing.
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const port = 41000 + Math.floor(Math.random() * 4000)
+process.env.DATA_DIR = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'chat-mcp-test-'))
+process.env.PORT = String(port)
+process.env.PUBLIC_URL = `http://localhost:${port}`
+process.env.HISTORY_REQUEST_GAP_MS = '5'
+process.env.HISTORY_REPLY_WAIT_MS = '400'
+process.env.HISTORY_SETTLE_MS = '30'
+process.env.TOOL_FETCH_WAIT_MS = '1500'
+process.env.LOG_LEVEL = 'error'

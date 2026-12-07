@@ -69,7 +69,7 @@ export function renderConsentPage(p: PageProps) {
     <div class="section">
       <h2 class="section-title">${client} will be able to</h2>
       <ul class="perms">
-        <li><span class="perm-icon yes">${CHECK_ICON}</span><div><b>Read and search messages</b><small>Only in the conversations you select below</small></div></li>
+        <li><span class="perm-icon yes">${CHECK_ICON}</span><div><b>Read and search messages, and open photos, videos and files</b><small>Only in the conversations you select below. Their recent history is fetched from your phone now and deleted when you disconnect</small></div></li>
         <li><span class="perm-icon no">${CROSS_ICON}</span><div><b>No access to anything else</b><small>Other chats, and chats you start later, stay invisible</small></div></li>
         <li class="perm-toggle">
           <span class="perm-icon send">${SEND_ICON}</span>
@@ -346,7 +346,7 @@ function preview(c) {
   const p = phone(c.id)
   if (c.name && p) return p
   if (c.id === '0@s.whatsapp.net') return 'Official WhatsApp notices'
-  return c.message_count ? c.message_count + (c.message_count === 1 ? ' message stored' : ' messages stored') : 'No messages stored yet'
+  return c.message_count ? c.message_count + (c.message_count === 1 ? ' message stored' : ' messages stored') : ''
 }
 
 function visible() {
@@ -428,7 +428,7 @@ function showSync(s) {
   const pct = typeof s.progress === 'number' ? s.progress : null
   bar.classList.toggle('indeterminate', pct === null)
   bar.style.width = pct === null ? '30%' : Math.max(4, pct) + '%'
-  $('#sync-text').textContent = 'Importing history · ' + s.stats.chats.toLocaleString() + ' chats, ' + s.stats.messages.toLocaleString() + ' messages'
+  $('#sync-text').textContent = 'Loading your chats · ' + s.stats.chats.toLocaleString() + ' found'
 }
 
 function setStatus(text, ok) {
@@ -469,7 +469,10 @@ async function link() {
       return choose(s)
     }
     if (s.qrSvg && s.qrSvg !== lastQr) { $('#qr').innerHTML = s.qrSvg; lastQr = s.qrSvg }
-    setStatus(s.status === 'qr' ? 'Waiting for you to scan. The code refreshes automatically.' : 'Connecting to WhatsApp…')
+    setStatus(
+      s.status === 'qr' ? 'Waiting for you to scan. The code refreshes automatically.'
+      : s.status === 'stopped' ? 'WhatsApp connection stopped: ' + s.stopReason
+      : 'Connecting to WhatsApp…')
     await new Promise(r => setTimeout(r, 1500))
   }
 }

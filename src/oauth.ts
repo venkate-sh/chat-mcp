@@ -2,10 +2,10 @@ import _ from 'lodash'
 import QRCode from 'qrcode'
 import { MCP_URL, PUBLIC_URL } from './config'
 import { renderConsentPage, renderDonePage, type PageProps } from './consent-page'
-import { db, isShareableChat, listPickerChats, syncStats } from './db'
+import { db, isShareableChat, listPickerChats, revokeGrant, shareableChatCount } from './db'
 import { checkCsrf, csrfToken, getSession, sessionCookie } from './session'
 import { randomToken, sha256 } from './util'
-import { backfillAll, getWaState } from './whatsapp'
+import { chatPreview, ensureHistoryAll, getWaState, historySeen } from './whatsapp'
 
 const ACCESS_TTL = 60 * 60 // 1 hour
 const REFRESH_TTL = 30 * 24 * 60 * 60 // 30 days
@@ -38,6 +38,7 @@ export function authorizationServerMetadata() {
     authorization_endpoint: `${PUBLIC_URL}/authorize`,
     token_endpoint: `${PUBLIC_URL}/token`,
     registration_endpoint: `${PUBLIC_URL}/register`,
+    revocation_endpoint: `${PUBLIC_URL}/revoke`,
     response_types_supported: ['code'],
     grant_types_supported: ['authorization_code', 'refresh_token'],
     code_challenge_methods_supported: ['S256'],
@@ -182,13 +183,21 @@ export async function authorizeStatus(req: Request) {
   if (!getSession(req)) return json({ error: 'unauthorized' }, 401)
   const s = getWaState()
   const qrSvg = s.qr ? await QRCode.toString(s.qr, { type: 'svg', margin: 0, errorCorrectionLevel: 'L' }) : null
-  return json({ status: s.status, qrSvg, me: s.me, syncing: s.syncing, progress: s.progress, stats: syncStats() })
+  const stats = { chats: shareableChatCount(), messages: historySeen() }
+  return json({ status: s.status, stopReason: s.stopReason, qrSvg, me: s.me, syncing: s.syncing, progress: s.progress, stats })
 }
 
 export function authorizeChats(req: Request) {
   if (!getSession(req)) return json({ error: 'unauthorized' }, 401)
   if (getWaState().status !== 'open') return json([])
-  return json(listPickerChats())
+  // Messages of ungranted chats aren't stored; their preview comes from memory (newest message this session).
+  return json(
+    listPickerChats().map(c => {
+      if (c.last_text) return c
+      const p = chatPreview(c.id)
+      return p ? { ...c, last_text: p.text, last_from_me: p.fromMe ? 1 : 0 } : c
+    }),
+  )
 }
 
 export async function authorizeSubmit(req: Request) {
@@ -228,7 +237,7 @@ export async function authorizeSubmit(req: Request) {
       now() + CODE_TTL,
     ])
   })()
-  backfillAll(chats) // pull recent history for newly shared chats in the background
+  ensureHistoryAll(chats) // fetch recent history for the newly shared chats from the phone, in the background
   return finish(params.redirect_uri, { code, state: params.state }, v.client)
 }
 
@@ -277,6 +286,21 @@ export async function tokenEndpoint(req: Request) {
   }
 
   return oauthError('unsupported_grant_type', 'Use authorization_code or refresh_token')
+}
+
+// ---------- revocation (RFC 7009) ----------
+
+/** A client revoking its token is disconnecting: end the whole grant and delete the messages it kept. */
+export async function revokeEndpoint(req: Request) {
+  const type = req.headers.get('content-type') ?? ''
+  const body = type.includes('application/json')
+    ? new URLSearchParams((await req.json().catch(() => ({}))) as Record<string, string>)
+    : new URLSearchParams(await req.text())
+  const row = db.query<{ grant_id: string; client_id: string }, [string]>(
+    'SELECT t.grant_id, g.client_id FROM tokens t JOIN grants g ON g.id = t.grant_id WHERE t.token_hash = ?',
+  ).get(sha256(body.get('token') ?? ''))
+  if (row && row.client_id === body.get('client_id')) revokeGrant(row.grant_id)
+  return new Response(null, { status: 200, headers: { 'cache-control': 'no-store' } }) // same answer for unknown tokens
 }
 
 // ---------- bearer auth for /mcp ----------
