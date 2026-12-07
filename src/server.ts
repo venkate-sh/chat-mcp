@@ -29,6 +29,11 @@ export function startServer({ port = PORT, hostname = HOST } = {}) {
     hostname,
     port,
     idleTimeout: 0, // media downloads can stream for a long time
+    development: false, // never serve Bun's error page (stack traces, source paths)
+    error(err) {
+      console.error('Request failed:', err)
+      return new Response('Internal error', { status: 500, headers: { 'content-type': 'text/plain' } })
+    },
     routes: {
       // Landing page: the consent flow itself is reached through an MCP client, not directly.
       '/': () => {
@@ -60,7 +65,9 @@ export function startServer({ port = PORT, hostname = HOST } = {}) {
           : q('SELECT COUNT(*) AS n FROM messages')
         return Response.json(
           {
-            ok: wa.status === 'open' || wa.status === 'unlinked' || wa.status === 'qr',
+            // Not linked is fine only while no agent depends on WhatsApp.
+            ok: wa.status === 'open' || ((wa.status === 'unlinked' || wa.status === 'qr') && granted.length === 0),
+            ...(wa.reachoutLockedUntil ? { sends_blocked_until: new Date(wa.reachoutLockedUntil).toISOString() } : {}),
             whatsapp: wa.status,
             ...(wa.stopReason ? { stop_reason: wa.stopReason } : {}),
             granted_chats: granted.length,

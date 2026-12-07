@@ -82,7 +82,7 @@ describe('polls through send_message', () => {
     const { chat, conn } = await sender()
     const r = await call(conn, 'send_message', { chat_id: chat, poll: { question: 'Q', options: ['yes', 'no'] } })
     const sentSecret = wa.sent.at(-1)!.message!.messageContextInfo!.messageSecret!
-    const stored = lookupMessage(r.data.id)!
+    const stored = lookupMessage({ id: r.data.id, remoteJid: chat, fromMe: true })!
     expect(Buffer.from(stored.messageContextInfo!.messageSecret!)).toEqual(Buffer.from(sentSecret))
 
     // The voter's phone encrypts its choice with the poll's secret; Baileys decrypts it with what getMessage returns.

@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import { db, getMessage, isStoredChat, listGrantChats } from './db'
 import { formatMessage } from './format'
 import { randomToken } from './util'
@@ -7,6 +8,8 @@ import { liveChanges, type LiveChange } from './whatsapp'
 // to it as JSON, signed with a secret only the subscriber knows. Subscriptions live and die with the grant.
 
 export const MAX_SUBSCRIPTIONS_PER_GRANT = 20
+/** Events waiting for one subscription; beyond this new events are dropped (and counted) rather than piling up. */
+const MAX_QUEUED = Number(process.env.WEBHOOK_MAX_QUEUED ?? 500)
 /** Waits before each retry of a failed delivery. */
 const RETRY_DELAYS_MS = (process.env.WEBHOOK_RETRY_DELAYS_MS ?? '2000,15000,60000').split(',').map(Number)
 /** Consecutive failed deliveries (after retries) before a subscription is disabled. */
@@ -43,9 +46,11 @@ export function checkUrl(raw: string): URL {
   if (u.username || u.password) throw new WebhookError('Put credentials in the URL path or query, not user:password@.')
   if (u.protocol === 'https:') return u
   if (u.protocol !== 'http:') throw new WebhookError('Webhook URLs must be https (or http to localhost / the tailnet).')
-  const h = u.hostname.replace(/^\[|\]$/g, '')
-  const tailnetIp = /^100\.(\d+)\./.exec(h)
-  const local = ['localhost', '127.0.0.1', '::1'].includes(h) || h.endsWith('.ts.net') || (!!tailnetIp && +tailnetIp[1]! >= 64 && +tailnetIp[1]! <= 127)
+  const h = u.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  // Tailnet addresses are checked as IPs, never by name pattern: "100.64.evil.example" is a hostname, not an IP.
+  const v4 = isIP(h) === 4 ? h.split('.').map(Number) : null
+  const tailnetIp = !!v4 && v4[0] === 100 && v4[1]! >= 64 && v4[1]! <= 127
+  const local = ['localhost', '127.0.0.1', '::1'].includes(h) || h.endsWith('.ts.net') || tailnetIp
   if (!local) throw new WebhookError('Plain http is only allowed to localhost or tailnet addresses; use https.')
   return u
 }
@@ -110,10 +115,10 @@ async function post(sub: Subscription, event: string, payload: object) {
 export async function deliver(sub: Subscription, event: string, payload: object): Promise<boolean> {
   let lastError = ''
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-    if (attempt > 0) {
-      await Bun.sleep(RETRY_DELAYS_MS[attempt - 1]!)
-      if (!stillAllowed(sub)) return false // revoked or unsubscribed while we waited
-    }
+    if (attempt > 0) await Bun.sleep(RETRY_DELAYS_MS[attempt - 1]!)
+    // Checked before every attempt, the first included: an event queued behind a slow delivery must not go out
+    // after the subscription was removed, disabled or its grant revoked.
+    if (!stillAllowed(sub)) return false
     try {
       await post(sub, event, payload)
       db.run('UPDATE webhooks SET failures = 0, last_error = NULL, last_delivered_at = unixepoch() WHERE id = ?', [sub.id])
@@ -134,6 +139,7 @@ export async function deliver(sub: Subscription, event: string, payload: object)
 
 /** Delivers one change to every subscription on its chat. Deliveries to one subscription keep their order. */
 const chains = new Map<string, Promise<unknown>>()
+const queued = new Map<string, number>()
 
 function onChange(change: LiveChange) {
   const subs = db
@@ -145,11 +151,25 @@ function onChange(change: LiveChange) {
   for (const sub of subs) {
     if (change.fromMe && !sub.include_own) continue
     if (!stillAllowed(sub)) continue
+    const waiting = queued.get(sub.id) ?? 0
+    if (waiting >= MAX_QUEUED) {
+      db.run('UPDATE webhooks SET last_error = ? WHERE id = ?', [`queue full: events dropped (receiver too slow or down)`, sub.id])
+      continue
+    }
+    queued.set(sub.id, waiting + 1)
     const prev = chains.get(sub.id) ?? Promise.resolve()
     const payload = change.vote ? { message, vote: change.vote } : { message }
-    const next = prev.then(() => deliver(sub, change.event, payload)).catch(() => {})
+    const next = prev
+      .then(() => deliver(sub, change.event, payload))
+      .catch(() => {})
+      .finally(() => queued.set(sub.id, (queued.get(sub.id) ?? 1) - 1))
     chains.set(sub.id, next)
-    next.finally(() => chains.get(sub.id) === next && chains.delete(sub.id))
+    next.finally(() => {
+      if (chains.get(sub.id) === next) {
+        chains.delete(sub.id)
+        queued.delete(sub.id)
+      }
+    })
   }
 }
 

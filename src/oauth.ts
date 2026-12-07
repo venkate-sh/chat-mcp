@@ -301,7 +301,9 @@ export async function revokeEndpoint(req: Request) {
   const row = db.query<{ grant_id: string; client_id: string }, [string]>(
     'SELECT t.grant_id, g.client_id FROM tokens t JOIN grants g ON g.id = t.grant_id WHERE t.token_hash = ?',
   ).get(sha256(body.get('token') ?? ''))
-  if (row && row.client_id === body.get('client_id')) revokeGrant(row.grant_id)
+  // Holding the token proves the right to drop it; public clients may omit client_id, but a wrong one is refused.
+  const clientId = body.get('client_id')
+  if (row && (!clientId || row.client_id === clientId)) revokeGrant(row.grant_id)
   return new Response(null, { status: 200, headers: { 'cache-control': 'no-store' } }) // same answer for unknown tokens
 }
 

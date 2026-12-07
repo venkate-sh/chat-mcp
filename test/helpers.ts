@@ -2,10 +2,15 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { generateWAMessageContent, proto, type WAMessage } from 'baileys'
 import { EventEmitter } from 'node:events'
-import { PUBLIC_URL } from '../src/config'
+import { DATA_DIR, PUBLIC_URL } from '../src/config'
 import { db } from '../src/db'
 import { sha256 } from '../src/util'
 import { attachSocket } from '../src/whatsapp'
+
+// Tests purge and sweep the database: never let them touch a real one (e.g. ./data when the preload didn't run).
+if (!DATA_DIR.includes('chat-mcp-test-')) {
+  throw new Error(`Refusing to run tests against DATA_DIR=${DATA_DIR}; run \`bun test\` from the repo root so test/setup.ts applies.`)
+}
 
 let seq = 0
 export const uid = (p = 'id') => `${p}${Date.now().toString(36)}${(seq++).toString(36)}`
@@ -120,7 +125,9 @@ export class FakeWhatsApp {
   async sendMessage(chat: string, content: any, options: any = {}) {
     this.sentOptions.push(options)
     if (content.text !== undefined) {
-      const m = textMsg(chat, content.text, Math.floor(Date.now() / 1000), { fromMe: true })
+      // Built by Baileys, as a real send is (extendedTextMessage, with contextInfo.mentionedJid for tags).
+      const message = await generateWAMessageContent(content, {} as any)
+      const m = { key: { remoteJid: chat, id: uid('M'), fromMe: true }, message, messageTimestamp: Math.floor(Date.now() / 1000) } as WAMessage
       this.sent.push(m)
       return m
     }

@@ -11,8 +11,18 @@ const owners = () =>
 /** The caller's Tailscale login, if any. */
 export const tailscaleLogin = (req: Request) => req.headers.get('tailscale-user-login')?.toLowerCase() ?? null
 
+import { PORT, PUBLIC_URL } from './config'
+
+/**
+ * Hosts this server answers as. Anything else is a DNS-rebinding page (a site whose name now points at this
+ * machine) trying to reach the owner pages from a local browser.
+ */
+const allowedHosts = () => new Set([new URL(PUBLIC_URL).host, `localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`])
+
 /** null when the request may proceed; otherwise a 403 response explaining why. */
 export function requireOwner(req: Request): Response | null {
+  const host = req.headers.get('host')?.toLowerCase()
+  if (!host || !allowedHosts().has(host)) return new Response('Unknown host', { status: 403 })
   const allowed = owners()
   if (!allowed.length) return null
   const login = tailscaleLogin(req)

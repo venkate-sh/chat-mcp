@@ -47,6 +47,8 @@ const state = {
   me: null as { id: string; name: string | null } | null,
   lastHistoryAt: 0,
   historyProgress: null as number | null,
+  /** WhatsApp's reach-out restriction: no sends before this time (ms), 0 when none. */
+  reachoutLockedUntil: 0,
   /** Why the server gave up reconnecting (status 'stopped'); needs a human before it tries again. */
   stopReason: null as string | null,
 }
@@ -57,6 +59,7 @@ export function getWaState() {
     qr: state.status === 'qr' ? state.qr : null,
     me: state.me,
     stopReason: state.stopReason,
+    reachoutLockedUntil: state.reachoutLockedUntil > Date.now() ? state.reachoutLockedUntil : null,
     // History arrives in chunks for a while after linking; treat it as ongoing until chunks stop.
     syncing: state.status === 'open' && Date.now() - state.lastHistoryAt < 20_000,
     progress: state.historyProgress,
@@ -85,6 +88,9 @@ function canonical(jid: string, alt?: string | null): string {
   if (alt && isPnUser(alt)) store.addAlias(id, jidNormalizedUser(alt))
   return store.pnForLid(id) ?? id
 }
+
+/** A person (phone-number or @lid JID), as opposed to a group, channel or broadcast. */
+const isPersonJid = (jid?: string | null) => !!jid && (isPnUser(jidNormalizedUser(jid)) || isLidUser(jidNormalizedUser(jid)))
 
 function learnAlias(a?: string | null, b?: string | null) {
   if (!a || !b) return
@@ -197,9 +203,12 @@ function emitChange(change: LiveChange) {
   }
 }
 
-/** WhatsApp marks new messages 'notify'; 'append' is also used for recent messages from your other devices. */
-const isLiveUpsert = (type: string, msg: WAMessage) =>
-  type === 'notify' || (type === 'append' && Math.abs(Date.now() / 1000 - (toNumber(msg.messageTimestamp) || 0)) < 120)
+/**
+ * Messages arriving through messages.upsert are new to us, whatever their type: 'notify' for live ones, 'append'
+ * for our other devices' messages and for the backlog delivered after a disconnect. (History comes through
+ * messaging-history.set instead.) Each is announced once, when first stored.
+ */
+const isLiveUpsert = (_type: string, _msg: WAMessage) => true
 
 /**
  * Processes one message. Returns the chat id when its content was stored (the chat is granted), else null.
@@ -227,9 +236,22 @@ function ingest(msg: WAMessage, live = false): string | null {
     if (!target) return null
     const edit = p.type === proto.Message.ProtocolMessage.Type.MESSAGE_EDIT && p.editedMessage
     const revoke = p.type === proto.Message.ProtocolMessage.Type.REVOKE
-    if (revoke) store.deleteMessage(chatId, target)
-    if (edit) store.editMessage(chatId, target, textOf(normalizeMessageContent(p.editedMessage) ?? {}))
-    if (live && (edit || revoke) && store.isStoredChat(chatId)) {
+    if (!edit && !revoke) return null
+    // The newest-message cache must not keep content its sender deleted or changed: it would be stored as-is
+    // if the chat is granted later.
+    if (latest.get(chatId)?.msg.key.id === target) latest.delete(chatId)
+    // Only the author may edit; in DMs only the author may delete (in groups admins can delete others' messages).
+    const author = store.messageAuthor(chatId, target)
+    const editor = key.fromMe ? null : key.participant ? canonical(key.participant, key.participantAlt) : chatKind(chatId) === 'dm' ? chatId : null
+    const isAuthor = !!author && (key.fromMe ? !!author.from_me : !author.from_me && author.sender_id === editor)
+    if (author && !isAuthor && (edit || chatKind(chatId) === 'dm')) {
+      console.error(`Ignored ${edit ? 'edit' : 'delete'} of ${target} in ${chatId}: not sent by the message's author`)
+      return null
+    }
+    const changed = revoke
+      ? store.deleteMessage(chatId, target)
+      : store.editMessage(chatId, target, textOf(normalizeMessageContent(p.editedMessage) ?? {}))
+    if (live && changed && store.isStoredChat(chatId)) {
       emitChange({ chatId, messageId: target, event: edit ? 'edit' : 'delete', fromMe: !!key.fromMe })
     }
     return null
@@ -269,6 +291,7 @@ function ingest(msg: WAMessage, live = false): string | null {
     quotedId: quotedIdOf(content, type),
     raw: JSON.stringify(msg, BufferJSON.replacer),
     media: mediaInfo(content, type),
+    mentions: (content as Record<string, any>)[type]?.contextInfo?.mentionedJid ?? undefined,
   })
   // WhatsApp echoes messages we send back to us: announce each message once, when first stored.
   if (live && isNew) emitChange({ chatId, messageId: key.id, event: 'message', fromMe: !!key.fromMe })
@@ -292,12 +315,15 @@ export function storeHistory({ chats, contacts, messages, lidPnMappings, syncTyp
   for (const c of contacts) {
     safely('contact', () => {
       learnAlias(c.lid, c.phoneNumber)
+      learnAlias(c.id, c.lid)
+      if (!isPersonJid(c.id)) return // history lists groups as contacts too; their names live on the chat
       store.upsertContact(canonical(c.id, c.phoneNumber), c.name, c.notify, c.verifiedName)
     })
   }
   for (const c of chats) {
     safely('chat', () => {
       if (!c.id) return
+      learnAlias(c.id, (c as { lidJid?: string }).lidJid)
       const id = canonical(c.id, c.pnJid)
       store.upsertChat(id, chatKind(id), c.name)
     })
@@ -329,6 +355,11 @@ const FATAL_DISCONNECTS: Record<number, string> = {
   [DisconnectReason.forbidden]: 'WhatsApp refused the connection (403); the account may be restricted.',
   [DisconnectReason.connectionReplaced]: 'Another session for this device took over (440); is a second copy of this server running?',
   [DisconnectReason.multideviceMismatch]: 'Multi-device mismatch (411); unlink this device on your phone and pair again.',
+  // Login failure reasons WhatsApp sends (Baileys passes them through as the close code; meanings per whatsmeow).
+  402: 'WhatsApp temporarily banned this account (402). Wait for the ban to end before restarting.',
+  405: 'WhatsApp says this client is outdated (405). Update Baileys, then restart.',
+  406: 'WhatsApp banned this account (406).',
+  409: 'WhatsApp rejected this client (409, bad user agent).',
 }
 
 const RECONNECT_BASE_MS = 3_000
@@ -358,19 +389,36 @@ async function currentVersion(): Promise<WAVersion | undefined> {
   return waVersion?.version
 }
 
+/** startWhatsApp for timers: a failure schedules the next backoff attempt instead of crashing the process. */
+export async function restartWhatsApp() {
+  try {
+    await startWhatsApp()
+  } catch (err) {
+    const delay = nextReconnectDelay()
+    state.status = 'reconnecting'
+    console.error(`Could not start WhatsApp (${(err as Error).message}); retrying in ${Math.round(delay / 1000)}s`)
+    setTimeout(restartWhatsApp, delay)
+  }
+}
+
 /** Not linked and nobody is looking at a QR code: start pairing again (called when the connect page opens). */
 export function wakeForPairing() {
   if (state.status !== 'unlinked') return
   state.status = 'starting'
-  startWhatsApp()
+  restartWhatsApp()
 }
 
 /** The stored message content for an id, as Baileys needs it (with messageContextInfo intact). */
-export function lookupMessage(id: string | null | undefined): proto.IMessage | undefined {
-  if (!id) return undefined
-  const row = store.rawMessageById(id)
-  if (!row) return undefined
-  return parseStored(row.raw).message ?? undefined
+/**
+ * The stored content for a message key, as Baileys needs it (with messageContextInfo intact). Scoped to the key's
+ * chat, and for `fromMe` keys to messages we sent: Baileys re-sends whatever this returns when a recipient asks
+ * for a retry, so returning a message we *received* would re-send it as ours (advisory GHSA-mchp-4q3r-rw7m).
+ * Votes on other people's polls ask with fromMe=false, which still finds their poll.
+ */
+export function lookupMessage(key: Pick<WAMessage['key'], 'id' | 'remoteJid' | 'remoteJidAlt' | 'fromMe'>): proto.IMessage | undefined {
+  if (!key.id || !key.remoteJid) return undefined
+  const raw = store.rawMessageInChat(canonical(key.remoteJid, key.remoteJidAlt), key.id, !!key.fromMe)
+  return raw ? (parseStored(raw).message ?? undefined) : undefined
 }
 
 export async function startWhatsApp() {
@@ -390,7 +438,7 @@ export async function startWhatsApp() {
     shouldSyncHistoryMessage: () => true,
     // Baileys asks for a stored message when it needs it again: to decrypt poll votes (the poll's
     // messageSecret) and to re-send a message a recipient couldn't decrypt. Only granted chats are stored.
-    getMessage: async key => lookupMessage(key.id),
+    getMessage: async key => lookupMessage(key),
     markOnlineOnConnect: false,
   })
   s.ev.on('creds.update', saveCreds)
@@ -398,10 +446,20 @@ export async function startWhatsApp() {
 }
 
 /** Wires a socket's events into the store. Split from startWhatsApp so tests can attach a fake socket. */
+const attached = new WeakSet<object>()
+
 export function attachSocket(s: WASocket) {
   sock = s
+  if (attached.has(s)) return // already listening to this socket; adding listeners again would double every event
+  attached.add(s)
 
-  s.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+  s.ev.on('connection.update', async ({ connection, lastDisconnect, qr, reachoutTimeLock }) => {
+    if (reachoutTimeLock) {
+      // WhatsApp restricted messaging new people. Retrying counts as another attempt and worsens it, so block
+      // all sends until it ends.
+      state.reachoutLockedUntil = reachoutTimeLock.isActive ? (reachoutTimeLock.timeEnforcementEnds?.getTime() ?? Date.now() + 24 * 3600_000) : 0
+      if (state.reachoutLockedUntil) console.error(`WhatsApp reach-out restriction active until ${new Date(state.reachoutLockedUntil).toISOString()}; sends blocked`)
+    }
     if (qr) {
       state.status = 'qr'
       state.qr = qr
@@ -422,11 +480,14 @@ export function attachSocket(s: WASocket) {
       const wasShowingQr = state.status === 'qr'
       state.me = null
       if (code === DisconnectReason.loggedOut) {
-        // Unlinked from the phone: forget the session and offer a fresh QR.
-        console.log('WhatsApp session was unlinked. Starting a new pairing.')
-        await $`rm -rf ${AUTH_DIR} ${DESKTOP_MARKER}`
+        // Unlinked from the phone (or removed by WhatsApp): set the old session aside rather than deleting it, so
+        // the reason can still be looked into, and offer a fresh QR.
+        const aside = `${AUTH_DIR}.logged-out-${new Date().toISOString().replace(/[:.]/g, '-')}`
+        console.log(`WhatsApp session was unlinked (401). Old session kept at ${aside}. Starting a new pairing.`)
+        await $`mv ${AUTH_DIR} ${aside}`.nothrow()
+        await $`rm -f ${DESKTOP_MARKER}`.nothrow()
         state.status = 'starting'
-        setTimeout(startWhatsApp, 1000)
+        setTimeout(restartWhatsApp, 1000)
         return
       }
       if (wasShowingQr && !(s as any).authState?.creds?.me) {
@@ -448,7 +509,7 @@ export function attachSocket(s: WASocket) {
       const delay = code === DisconnectReason.restartRequired ? 0 : nextReconnectDelay()
       state.status = 'reconnecting'
       console.log(`WhatsApp connection closed (${code}), reconnecting in ${Math.round(delay / 1000)}s...`)
-      setTimeout(startWhatsApp, delay)
+      setTimeout(restartWhatsApp, delay)
     }
   })
 
@@ -466,6 +527,7 @@ export function attachSocket(s: WASocket) {
     for (const c of contacts) {
       safely('contact', () => {
         learnAlias(c.lid, c.phoneNumber)
+        if (!isPersonJid(c.id)) return
         store.upsertContact(canonical(c.id, c.phoneNumber), c.name, c.notify, c.verifiedName)
       })
     }
@@ -473,7 +535,7 @@ export function attachSocket(s: WASocket) {
   s.ev.on('contacts.update', contacts => {
     for (const c of contacts) {
       safely('contact', () => {
-        if (c.id) store.upsertContact(canonical(c.id, c.phoneNumber), c.name, c.notify, c.verifiedName)
+        if (c.id && isPersonJid(c.id)) store.upsertContact(canonical(c.id, c.phoneNumber), c.name, c.notify, c.verifiedName)
       })
     }
   })
@@ -503,8 +565,11 @@ export function attachSocket(s: WASocket) {
         if (!key.remoteJid || !key.id) return
         if (update.messageStubType === proto.WebMessageInfo.StubType.REVOKE) {
           const chatId = canonical(key.remoteJid, key.remoteJidAlt)
-          store.deleteMessage(chatId, key.id)
-          if (store.isStoredChat(chatId)) emitChange({ chatId, messageId: key.id, event: 'delete', fromMe: !!key.fromMe })
+          if (latest.get(chatId)?.msg.key.id === key.id) latest.delete(chatId)
+          // Baileys reports a delete twice (protocol message + this stub): announce only the one that changed the row.
+          if (store.deleteMessage(chatId, key.id) && store.isStoredChat(chatId)) {
+            emitChange({ chatId, messageId: key.id, event: 'delete', fromMe: !!key.fromMe })
+          }
         }
         // Votes arrive here already decrypted by Baileys (using the poll's secret from getMessage).
         for (const pu of update.pollUpdates ?? []) recordPollVote(key, pu)
@@ -831,6 +896,9 @@ export const resetSendLimit = () => void sendLog.splice(0)
 
 function takeSendSlot() {
   const now = Date.now()
+  if (state.reachoutLockedUntil > now) {
+    throw new SendRateLimited(`WhatsApp has restricted sending from this account until ${new Date(state.reachoutLockedUntil).toISOString()}. Do not retry before then.`)
+  }
   const longest = SEND_LIMITS.at(-1)!.windowMs
   while (sendLog.length && sendLog[0]! <= now - longest) sendLog.shift()
   for (const { windowMs, max } of SEND_LIMITS) {
@@ -850,10 +918,11 @@ export type OutgoingMedia = {
   fileName?: string
   caption?: string
   voiceNote?: boolean
+  mentions?: string[]
 }
 
 export type OutgoingContent =
-  | { text: string }
+  | { text: string; mentions?: string[] }
   | { poll: { question: string; options: string[]; selectableCount: number } }
   | { media: OutgoingMedia }
   | { location: { latitude: number; longitude: number; name?: string; address?: string } }
@@ -868,7 +937,7 @@ export function vcard({ name, phone, org }: { name: string; phone: string; org?:
 }
 
 function toBaileys(content: OutgoingContent): any {
-  if ('text' in content) return { text: content.text }
+  if ('text' in content) return { text: content.text, ...(content.mentions?.length ? { mentions: content.mentions } : {}) }
   if ('poll' in content) return { poll: { name: content.poll.question, values: content.poll.options, selectableCount: content.poll.selectableCount } }
   if ('location' in content) {
     const l = content.location
@@ -892,9 +961,9 @@ function toBaileys(content: OutgoingContent): any {
   const m = content.media
   switch (m.kind) {
     case 'image':
-      return { image: m.data, caption: m.caption, mimetype: m.mimetype }
+      return { image: m.data, caption: m.caption, mimetype: m.mimetype, ...(m.mentions?.length ? { mentions: m.mentions } : {}) }
     case 'video':
-      return { video: m.data, caption: m.caption, mimetype: m.mimetype }
+      return { video: m.data, caption: m.caption, mimetype: m.mimetype, ...(m.mentions?.length ? { mentions: m.mentions } : {}) }
     case 'audio':
       return { audio: m.data, mimetype: m.voiceNote ? 'audio/ogg; codecs=opus' : m.mimetype, ptt: !!m.voiceNote }
     case 'sticker':

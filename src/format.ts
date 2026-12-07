@@ -1,4 +1,4 @@
-import { pollVotes, type MessageRow } from './db'
+import { displayName, pollVotes, type MessageRow } from './db'
 import { eventDefinition, mediaKind, pollDefinition } from './whatsapp'
 
 export const iso = (ts: number) => new Date(ts * 1000).toISOString()
@@ -14,6 +14,8 @@ export function formatMessage(m: MessageRow) {
     type: m.type?.startsWith('pollCreation') ? 'poll' : m.type,
     text: m.deleted ? '[deleted]' : m.text,
     ...(m.quoted_id ? { reply_to: m.quoted_id } : {}),
+    // Who was tagged: `id` is what send_message's `mentions` takes to tag the same person.
+    ...(m.mentions ? { mentions: (JSON.parse(m.mentions) as string[]).map(id => ({ id, name: displayName(id) })) } : {}),
     ...(m.edited ? { edited: true } : {}),
     ...(mediaKind(m.type) && !m.deleted
       ? {

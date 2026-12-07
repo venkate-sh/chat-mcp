@@ -7,7 +7,8 @@ type Level = (typeof LEVELS)[number]
 export type Logger = { level: string; child(bindings: Record<string, unknown>): Logger } & Record<Level, (obj: unknown, msg?: string) => void>
 
 export function createLogger(level: string, bindings: Record<string, unknown> = {}): Logger {
-  const min = Math.max(0, LEVELS.indexOf(level as Level))
+  // An unknown level (a typo, or 'silent') means warn, not the most verbose level.
+  const min = LEVELS.includes(level as Level) ? LEVELS.indexOf(level as Level) : LEVELS.indexOf('warn')
   const log = (lvl: Level) => (obj: unknown, msg?: string) => {
     if (LEVELS.indexOf(lvl) < min) return
     const [text, extra] = _.isString(obj) ? [obj, undefined] : [msg ?? '', obj]

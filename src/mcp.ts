@@ -32,6 +32,20 @@ function parseBefore(before: string): number | MessageKey | null {
   return ts === undefined || Number.isNaN(ts) ? null : ts
 }
 
+/** A person to tag: a JID ("…@s.whatsapp.net" or "…@lid") or a bare phone number. Returns the JID, or null. */
+export function mentionJid(raw: string): string | null {
+  const v = raw.trim()
+  if (/^\d{5,20}@(s\.whatsapp\.net|lid)$/.test(v)) return v
+  const digits = v.replace(/^\+/, '').replace(/[\s().-]/g, '')
+  return /^\d{5,20}$/.test(digits) ? `${digits}@s.whatsapp.net` : null
+}
+
+/** WhatsApp shows a tag where the text has "@<number>" for a tagged JID; add any that are missing at the end. */
+export function withMentionTokens(text: string | undefined, jids: string[]): string {
+  const missing = jids.map(j => `@${j.split('@')[0]}`).filter(t => !(text ?? '').includes(t))
+  return [text, missing.join(' ')].filter(Boolean).join(text && missing.length ? ' ' : '')
+}
+
 const timeout = (ms: number) => new Promise<'timeout'>(r => setTimeout(() => r('timeout'), ms))
 
 const result = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] })
@@ -207,7 +221,7 @@ function buildServer(grant: Grant) {
         url: z.string().describe('https URL (plain http only to localhost or tailnet addresses)'),
         include_own: z.boolean().default(false).describe('Also send messages written by the account owner'),
       },
-      annotations: { openWorldHint: true },
+      annotations: { openWorldHint: true, destructiveHint: false },
     },
     async ({ chat_id, url, include_own }) => {
       if (!allowed().has(chat_id)) return error(`Unknown chat_id: ${chat_id}. Use list_chats.`)
@@ -307,16 +321,35 @@ function buildServer(grant: Grant) {
             })
             .optional(),
           reply_to: z.string().optional().describe('id of a message in this chat to reply to'),
+          mentions: z
+            .array(z.string())
+            .max(50)
+            .optional()
+            .describe(
+              'People to tag (text, or image/video captions): JIDs like "174225432260797@lid" / "919876543210@s.whatsapp.net" ' +
+                '(as in a message\'s `mentions` or `sender` ids) or phone numbers. Put "@<number>" in the text where the tag ' +
+                'should appear; missing ones are added at the end.',
+            ),
         },
         annotations: { destructiveHint: false, openWorldHint: true },
       },
-      async ({ chat_id, text, poll, media, location, contact, event, reply_to }) => {
+      async ({ chat_id, text, poll, media, location, contact, event, reply_to, mentions }) => {
         if (!allowed().has(chat_id)) return error(`Unknown chat_id: ${chat_id}. Use list_chats.`)
         const formats = { poll, media, location, contact, event }
         const given = Object.entries(formats).filter(([, v]) => v !== undefined).map(([k]) => k)
         if (given.length > 1) return error(`Give one format per message; got ${given.join(', ')}.`)
         if (!given.length && text === undefined) return error('Nothing to send: give `text` or one of poll, media, location, contact, event.')
         if (text !== undefined && given.length && given[0] !== 'media') return error(`\`text\` can only accompany media (as its caption), not ${given[0]}.`)
+        let tagged: string[] = []
+        if (mentions?.length) {
+          if (given.length && !(media && (media.kind === 'image' || media.kind === 'video'))) {
+            return error('`mentions` works with text messages and image/video captions only.')
+          }
+          const bad = mentions.filter(m => !mentionJid(m))
+          if (bad.length) return error(`Not a WhatsApp id or phone number: ${bad.join(', ')}`)
+          tagged = [...new Set(mentions.map(m => mentionJid(m)!))]
+          text = withMentionTokens(text, tagged)
+        }
         try {
           let content: OutgoingContent
           if (poll) {
@@ -328,7 +361,7 @@ function buildServer(grant: Grant) {
             const file = await loadMedia(media)
             const mimetype = media.mimetype ?? file.mimetype ?? sniffMime(file.data)
             if (!mimetype) return error('Could not tell the file type; pass `mimetype`.')
-            content = { media: { kind: media.kind, data: file.data, mimetype, fileName: media.file_name ?? file.fileName ?? undefined, caption: text, voiceNote: media.voice_note } }
+            content = { media: { kind: media.kind, data: file.data, mimetype, fileName: media.file_name ?? file.fileName ?? undefined, caption: text, voiceNote: media.voice_note, mentions: tagged } }
           } else if (location) {
             content = { location }
           } else if (contact) {
@@ -340,7 +373,7 @@ function buildServer(grant: Grant) {
             if (end && end <= start) return error('`end` must be after `start`.')
             content = { event: { name: event.name, description: event.description, start, end, location: event.location, extraGuestsAllowed: event.extra_guests_allowed } }
           } else {
-            content = { text: text! }
+            content = { text: text!, mentions: tagged }
           }
           return result({ sent: true, id: await sendMessage(chat_id, content, reply_to) })
         } catch (err) {

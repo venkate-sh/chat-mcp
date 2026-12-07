@@ -13,9 +13,11 @@ const fail = (status: number, error: string) => json({ error }, status)
 
 /** POSTs must be same-origin JSON: a cross-site page can't send that without a CORS preflight we never answer. */
 function sameOrigin(req: Request): boolean {
-  if (!(req.headers.get('content-type') ?? '').includes('application/json')) return false
+  // Exact type: `text/plain; application/json` contains the string but is a CORS "simple" type.
+  if ((req.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase() !== 'application/json') return false
+  // Browsers always send Origin on POST; it must be our public origin (never one derived from the request's Host).
   const origin = req.headers.get('origin')
-  return !origin || origin === new URL(PUBLIC_URL).origin || origin === new URL(req.url).origin
+  return !origin || origin === new URL(PUBLIC_URL).origin
 }
 
 async function body(req: Request): Promise<Record<string, unknown>> {
