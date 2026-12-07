@@ -18,7 +18,7 @@ describe('MCP tools respect the grant', () => {
     await waitFor(() => messageCount(mine) && messageCount(group))
 
     const { tools } = await conn.mcp.listTools()
-    expect(tools.map(t => t.name).sort()).toEqual(['get_media', 'get_messages', 'list_chats', 'search_messages'])
+    expect(tools.map(t => t.name).sort()).toEqual(['get_media', 'get_messages', 'list_chats', 'list_subscriptions', 'search_messages', 'subscribe_chat', 'unsubscribe'])
 
     const chats = (await call(conn, 'list_chats')).data
     expect(chats.map((c: any) => c.chat_id).sort()).toEqual([mine, group].sort())
@@ -57,13 +57,15 @@ describe('MCP tools respect the grant', () => {
     expect((await readOnly.mcp.listTools()).tools.some(t => t.name === 'send_message')).toBe(false)
 
     const sender = await connectAgent([chat], { canSend: true })
+    ;(await import('../src/whatsapp')).resetSendLimit()
+    const sentBefore = wa.sent.length
     await waitFor(() => messageCount(chat) >= 1)
     const results = []
     for (let i = 0; i < 6; i++) results.push(await call(sender, 'send_message', { chat_id: chat, text: `msg ${i}` }))
     expect(results.slice(0, 5).every(r => r.data.sent === true)).toBe(true)
     expect(results[5]!.isError).toBe(true)
     expect(results[5]!.data).toContain('Send limit reached')
-    expect(wa.sent).toHaveLength(5)
+    expect(wa.sent.length - sentBefore).toBe(5)
     expect(messageCount(chat)).toBe(6)
     const other = dmJid()
     wa.live(textMsg(other, 'x', now()))

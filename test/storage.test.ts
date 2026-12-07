@@ -261,6 +261,11 @@ describe('fetching history on demand', () => {
       const got = await call(conn, 'get_messages', { chat_id: chat, limit: 10 })
       expect(Date.now() - started).toBeLessThan(5000)
       expect(got.data.messages.map((m: any) => m.text)).toEqual(['newer'])
+      // Silence is not "no more history": once the phone is back, the next read fetches the older message.
+      expect(got.data.has_more).toBe(true)
+      wa.phoneOnline = true
+      const again = await call(conn, 'get_messages', { chat_id: chat, limit: 10 })
+      expect(again.data.messages.map((m: any) => m.text)).toEqual(['older', 'newer'])
       await conn.close()
     } finally {
       wa.phoneOnline = true
@@ -321,6 +326,25 @@ describe('connection safety', () => {
     const { attachSocket } = await import('../src/whatsapp')
     attachSocket(wa as any)
     wa.ev.emit('connection.update', { connection: 'open' })
+    expect(getWaState().status).toBe('open')
+  })
+})
+
+describe('pairing', () => {
+  test('unscanned QR codes put pairing to sleep until the connect page asks again', async () => {
+    const { getWaState, attachSocket } = await import('../src/whatsapp')
+    const wa = (await import('./helpers')).env
+    const shared = (await wa()).wa
+    const other = new FakeWhatsApp()
+    ;(other as any).authState = { creds: {} } // never paired
+    other.ev.emit('connection.update', { qr: 'qr-data' })
+    await Bun.sleep(20)
+    expect(getWaState().status).toBe('qr')
+    other.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: 408 } } } })
+    await Bun.sleep(20)
+    expect(getWaState().status).toBe('unlinked')
+    attachSocket(shared as any)
+    shared.ev.emit('connection.update', { connection: 'open' })
     expect(getWaState().status).toBe('open')
   })
 })

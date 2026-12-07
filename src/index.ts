@@ -5,7 +5,7 @@ import { startWhatsApp } from './whatsapp'
 
 // Messages are only kept while an agent is connected to their chat. Drop anything left over from agents that
 // disconnected (revoked, or tokens expired) while the server was down, then keep checking.
-const SWEEP_EVERY_MS = 10 * 60_000
+const SWEEP_EVERY_MS = 60_000
 function runSweep() {
   const { expired, purged } = sweep()
   if (expired.length || purged) console.log(`Disconnected ${expired.length} expired connection(s); deleted ${purged} message(s) no agent can see`)

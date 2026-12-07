@@ -13,3 +13,7 @@ process.env.HISTORY_REPLY_WAIT_MS = '400'
 process.env.HISTORY_SETTLE_MS = '30'
 process.env.TOOL_FETCH_WAIT_MS = '1500'
 process.env.LOG_LEVEL = 'error'
+process.env.WEBHOOK_RETRY_DELAYS_MS = '20,40'
+process.env.WEBHOOK_MAX_FAILURES = '3'
+process.env.WEBHOOK_TIMEOUT_MS = '1000'
+delete process.env.ADMIN_LOGINS // .env sets it for the deployed server; tests turn it on explicitly

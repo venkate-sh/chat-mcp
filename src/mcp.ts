@@ -4,40 +4,15 @@ import { z } from 'zod'
 import { getMessages, hasStoredBefore, listGrantChats, oldestMessage, searchMessages, type MessageKey, type MessageRow } from './db'
 import { MEDIA_LINK_TTL, mediaLink } from './media'
 import type { Grant } from './oauth'
-import { fetchOlder, MediaError, mediaKind, mayHaveOlder, openMedia, sendText } from './whatsapp'
+import { formatMessage, iso, toTs } from './format'
+import { listSubscriptions, ping, subscribe, unsubscribe, WebhookError } from './webhooks'
+import { loadMedia, MAX_MEDIA_BYTES, MediaInputError, sniffMime } from './outgoing-media'
+import { fetchOlder, MediaError, mayHaveOlder, openMedia, sendMessage, type OutgoingContent } from './whatsapp'
 
 /** How long a tool call waits for the phone to answer a history request before returning what is stored. */
 const FETCH_WAIT_MS = Number(process.env.TOOL_FETCH_WAIT_MS ?? 10_000)
 /** Images up to this size can be returned inline, so the agent can look at them directly. */
 const INLINE_IMAGE_MAX = 3_500_000
-
-const iso = (ts: number) => new Date(ts * 1000).toISOString()
-const toTs = (s?: string) => (s ? Math.floor(new Date(s).getTime() / 1000) : undefined)
-
-function formatMessage(m: MessageRow) {
-  return {
-    id: m.id,
-    chat_id: m.chat_id,
-    time: iso(m.ts),
-    sender: m.sender,
-    type: m.type,
-    text: m.deleted ? '[deleted]' : m.text,
-    ...(m.quoted_id ? { reply_to: m.quoted_id } : {}),
-    ...(m.edited ? { edited: true } : {}),
-    ...(mediaKind(m.type) && !m.deleted
-      ? {
-          media: {
-            kind: mediaKind(m.type),
-            mimetype: m.media_mime,
-            ...(m.media_size != null ? { size_bytes: m.media_size } : {}),
-            ...(m.media_seconds ? { duration_seconds: m.media_seconds } : {}),
-            ...(m.media_name ? { file_name: m.media_name } : {}),
-            download: 'call get_media with this message id',
-          },
-        }
-      : {}),
-  }
-}
 
 /** Opaque paging cursor: the position of the oldest message on a page. */
 const CURSOR_PREFIX = 'c1.'
@@ -215,20 +190,161 @@ function buildServer(grant: Grant) {
     },
   )
 
+  server.registerTool(
+    'subscribe_chat',
+    {
+      title: 'Subscribe to a chat',
+      description:
+        'Get a webhook call for every new message in a chat (and for edits and deletions). The server POSTs JSON ' +
+        '`{event, subscription_id, chat_id, message}` to `url`, where `message` has the same shape as in get_messages. ' +
+        'Poll votes arrive as `poll_vote` events with `vote: {voter, voter_id, selected}` and the poll\'s current tally in `message.poll`; ' +
+        'event RSVPs as `event_response` events (`vote.selected` is ["going"], ["maybe"] or ["not_going"]) with `message.event`. ' +
+        'Each request carries x-chat-mcp-timestamp and x-chat-mcp-signature = "sha256=" + hex HMAC-SHA256 of ' +
+        '`${timestamp}.${body}` keyed with the returned secret; verify it before trusting the payload. A `ping` event ' +
+        'is sent right away. Failed deliveries are retried; after repeated failures the subscription is disabled.',
+      inputSchema: {
+        chat_id: z.string(),
+        url: z.string().describe('https URL (plain http only to localhost or tailnet addresses)'),
+        include_own: z.boolean().default(false).describe('Also send messages written by the account owner'),
+      },
+      annotations: { openWorldHint: true },
+    },
+    async ({ chat_id, url, include_own }) => {
+      if (!allowed().has(chat_id)) return error(`Unknown chat_id: ${chat_id}. Use list_chats.`)
+      try {
+        const sub = subscribe(grant.id, chat_id, url, include_own)
+        return result({ subscription_id: sub.id, chat_id, url, secret: sub.secret, ping: await ping(sub) })
+      } catch (err) {
+        if (err instanceof WebhookError) return error(err.message)
+        throw err
+      }
+    },
+  )
+
+  server.registerTool(
+    'list_subscriptions',
+    {
+      title: 'List subscriptions',
+      description: 'List the webhook subscriptions this connection created, with their delivery status.',
+      annotations: { readOnlyHint: true },
+    },
+    async () =>
+      result(
+        listSubscriptions(grant.id).map(w => ({
+          subscription_id: w.id,
+          chat_id: w.chat_id,
+          url: w.url,
+          include_own: !!w.include_own,
+          status: w.disabled_at ? 'disabled after repeated failures' : w.failures ? 'failing' : 'active',
+          ...(w.last_delivered_at ? { last_delivered: iso(w.last_delivered_at) } : {}),
+          ...(w.last_error ? { last_error: w.last_error } : {}),
+        })),
+      ),
+  )
+
+  server.registerTool(
+    'unsubscribe',
+    {
+      title: 'Unsubscribe',
+      description: 'Remove a webhook subscription.',
+      inputSchema: { subscription_id: z.string() },
+      annotations: { destructiveHint: true, idempotentHint: true },
+    },
+    async ({ subscription_id }) =>
+      unsubscribe(grant.id, subscription_id) ? result({ removed: subscription_id }) : error(`Unknown subscription_id: ${subscription_id}`),
+  )
+
   if (grant.canSend) {
+    const media = z
+      .object({
+        kind: z.enum(['image', 'video', 'audio', 'document', 'sticker']),
+        url: z.string().optional().describe('https URL the server downloads (public addresses only)'),
+        data_base64: z.string().optional().describe('the file itself, base64-encoded'),
+        mimetype: z.string().optional().describe('guessed from the file when omitted'),
+        file_name: z.string().max(255).optional().describe('shown for documents'),
+        voice_note: z.boolean().optional().describe('audio only: send as a voice note (needs OGG/Opus)'),
+      })
+      .describe(`A file: give url or data_base64 (max ${Math.round(MAX_MEDIA_BYTES / 1024 / 1024)} MB). \`text\` becomes its caption.`)
+
     server.registerTool(
       'send_message',
       {
         title: 'Send message',
-        description: 'Send a text message to one of the allowed chats, as the account owner.',
-        inputSchema: { chat_id: z.string(), text: z.string().min(1).max(4000) },
+        description:
+          'Send a message to one of the allowed chats, as the account owner. Formats (give one; `text` may also caption media):\n' +
+          '- text\n' +
+          '- poll: {question, options (2-12), selectable_count (1 by default, 0 = any)}. Votes appear as a `poll` tally in get_messages and as `poll_vote` webhook events.\n' +
+          '- media: image / video / audio / document (any file) / sticker, from a URL or base64.\n' +
+          '- location: {latitude, longitude, name?, address?}\n' +
+          '- contact: {name, phone (international format), org?}\n' +
+          '- event: {name, start (ISO time), end?, description?, location?, extra_guests_allowed?}. RSVPs appear as an `event` tally and as `event_response` webhook events.\n' +
+          'Set `reply_to` to a message id from this chat to send it as a reply. Sending is rate limited.',
+        inputSchema: {
+          chat_id: z.string(),
+          text: z.string().min(1).max(4000).optional(),
+          poll: z
+            .object({
+              question: z.string().min(1).max(255),
+              options: z.array(z.string().min(1).max(100)).min(2).max(12),
+              selectable_count: z.number().int().min(0).max(12).default(1),
+            })
+            .optional(),
+          media: media.optional(),
+          location: z
+            .object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180), name: z.string().max(255).optional(), address: z.string().max(255).optional() })
+            .optional(),
+          contact: z
+            .object({ name: z.string().min(1).max(255), phone: z.string().regex(/^\+?[\d\s().-]{6,20}$/, 'international phone number'), org: z.string().max(255).optional() })
+            .optional(),
+          event: z
+            .object({
+              name: z.string().min(1).max(255),
+              start: z.string().describe('ISO time'),
+              end: z.string().optional().describe('ISO time'),
+              description: z.string().max(2000).optional(),
+              location: z.string().max(255).optional(),
+              extra_guests_allowed: z.boolean().optional(),
+            })
+            .optional(),
+          reply_to: z.string().optional().describe('id of a message in this chat to reply to'),
+        },
         annotations: { destructiveHint: false, openWorldHint: true },
       },
-      async ({ chat_id, text }) => {
+      async ({ chat_id, text, poll, media, location, contact, event, reply_to }) => {
         if (!allowed().has(chat_id)) return error(`Unknown chat_id: ${chat_id}. Use list_chats.`)
+        const formats = { poll, media, location, contact, event }
+        const given = Object.entries(formats).filter(([, v]) => v !== undefined).map(([k]) => k)
+        if (given.length > 1) return error(`Give one format per message; got ${given.join(', ')}.`)
+        if (!given.length && text === undefined) return error('Nothing to send: give `text` or one of poll, media, location, contact, event.')
+        if (text !== undefined && given.length && given[0] !== 'media') return error(`\`text\` can only accompany media (as its caption), not ${given[0]}.`)
         try {
-          return result({ sent: true, id: await sendText(chat_id, text) })
+          let content: OutgoingContent
+          if (poll) {
+            if (new Set(poll.options).size !== poll.options.length) return error('Poll options must be distinct.')
+            if (poll.selectable_count > poll.options.length) return error('selectable_count cannot exceed the number of options.')
+            content = { poll: { question: poll.question, options: poll.options, selectableCount: poll.selectable_count } }
+          } else if (media) {
+            if (media.voice_note && media.kind !== 'audio') return error('voice_note only applies to audio.')
+            const file = await loadMedia(media)
+            const mimetype = media.mimetype ?? file.mimetype ?? sniffMime(file.data)
+            if (!mimetype) return error('Could not tell the file type; pass `mimetype`.')
+            content = { media: { kind: media.kind, data: file.data, mimetype, fileName: media.file_name ?? file.fileName ?? undefined, caption: text, voiceNote: media.voice_note } }
+          } else if (location) {
+            content = { location }
+          } else if (contact) {
+            content = { contact }
+          } else if (event) {
+            const start = new Date(event.start)
+            const end = event.end ? new Date(event.end) : undefined
+            if (Number.isNaN(start.getTime()) || (end && Number.isNaN(end.getTime()))) return error('`start` and `end` must be ISO times.')
+            if (end && end <= start) return error('`end` must be after `start`.')
+            content = { event: { name: event.name, description: event.description, start, end, location: event.location, extraGuestsAllowed: event.extra_guests_allowed } }
+          } else {
+            content = { text: text! }
+          }
+          return result({ sent: true, id: await sendMessage(chat_id, content, reply_to) })
         } catch (err) {
+          if (err instanceof MediaInputError) return error(err.message)
           return error(`Failed to send: ${(err as Error).message}`)
         }
       },

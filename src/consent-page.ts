@@ -27,6 +27,7 @@ export function renderConsentPage(p: PageProps) {
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..600&family=Source+Serif+4:opsz,wght@8..60,400..600&display=swap">
 <title>Authorize ${client} · WhatsApp</title>
 <style>${BASE_CSS}${CSS}</style>
 </head><body>
@@ -114,6 +115,7 @@ export function renderDonePage(clientName: string, approved: boolean) {
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..600&family=Source+Serif+4:opsz,wght@8..60,400..600&display=swap">
 <title>${approved ? 'Connected' : 'Access denied'} · WhatsApp</title>
 <style>${BASE_CSS}${DONE_CSS}</style>
 </head><body>
@@ -137,13 +139,13 @@ const SEND_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 
 // ---------- styles ----------
 
-const BASE_CSS = `
+export const BASE_CSS = `
 :root{
   --bg:#F5F4EE; --surface:#FFFFFF; --surface-2:#FAF9F5; --ink:#141413; --text:#3D3D3A; --muted:#83827D; --faint:#B7B5AC;
   --line:#E8E6DC; --line-strong:#D6D3C7; --clay:#C96442; --clay-strong:#B5573A; --clay-soft:#F6E8E1; --selected:#FBF3EE;
   --ok:#5A8C5A; --ok-soft:#E7F0E4; --wa:#25D366;
-  --serif:"Tiempos Headline","Copernicus","Iowan Old Style","Palatino Linotype",ui-serif,Georgia,serif;
-  --sans:"Styrene B","Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --serif:"Source Serif 4","Iowan Old Style","Palatino Linotype",ui-serif,Georgia,serif;
+  --sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --shadow:0 1px 2px rgba(20,20,19,.04),0 8px 28px -12px rgba(20,20,19,.12);
 }
 @media (prefers-color-scheme:dark){:root{
@@ -154,7 +156,7 @@ const BASE_CSS = `
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:15px/1.5 var(--sans)}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:15px/1.5 var(--sans);font-feature-settings:'cv11','ss01';font-optical-sizing:auto}
 .shell{max-width:600px;margin:0 auto;padding:28px 20px 48px}
 .eyebrow{margin:0 0 10px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 h1{font:400 32px/1.18 var(--serif);letter-spacing:-.01em;color:var(--ink);margin:0 0 12px;text-wrap:balance}
@@ -414,9 +416,18 @@ $('#toggle-all').addEventListener('click', () => {
 dark.addEventListener('change', renderList)
 
 async function getJSON(url) {
-  const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' })
-  if (r.status === 401) { location.reload(); return new Promise(() => {}) } // server restarted: reload for a fresh session
-  return r.json()
+  // Keep trying through server restarts and network blips instead of letting the page freeze on an old QR code.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+      if (r.status === 401) { location.reload(); return new Promise(() => {}) } // server restarted: reload for a fresh session
+      if (r.ok) return await r.json()
+    } catch {}
+    const qr = document.getElementById('qr')
+    if (qr) qr.innerHTML = '' // never leave a dead code up to be scanned
+    if (document.getElementById('link-status')) setStatus('Reconnecting to the server…')
+    await new Promise(res => setTimeout(res, Math.min(1000 * 2 ** attempt, 5000)))
+  }
 }
 
 async function refreshChats() { chats = await getJSON('/authorize/chats'); render() }
@@ -468,7 +479,8 @@ async function link() {
       await new Promise(r => setTimeout(r, 600))
       return choose(s)
     }
-    if (s.qrSvg && s.qrSvg !== lastQr) { $('#qr').innerHTML = s.qrSvg; lastQr = s.qrSvg }
+    if (!s.qrSvg) { $('#qr').innerHTML = ''; lastQr = null } // no live code: show nothing rather than an old one
+    else if (s.qrSvg !== lastQr || !$('#qr').innerHTML) { $('#qr').innerHTML = s.qrSvg; lastQr = s.qrSvg }
     setStatus(
       s.status === 'qr' ? 'Waiting for you to scan. The code refreshes automatically.'
       : s.status === 'stopped' ? 'WhatsApp connection stopped: ' + s.stopReason

@@ -22,6 +22,9 @@ beforeAll(async () => {
       msg = await reupload(msg)
     }
     const content = msg.message!
+    // What the real download needs: the media key as bytes, not a base64 string.
+    const key = (content.imageMessage ?? content.videoMessage)?.mediaKey
+    if (!(key instanceof Uint8Array) || key[0] !== 7) throw new Error('media key did not survive storage as bytes')
     if (content.videoMessage) return Readable.from((async function* () {
       for (let i = 0; i < 64; i++) yield Buffer.alloc(16 * 1024, i) // 1 MiB in chunks, like a real stream
     })())

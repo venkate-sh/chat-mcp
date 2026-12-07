@@ -19,5 +19,9 @@ if (cmd === 'revoke' && id) {
   for (const g of grants) {
     console.log(`${g.id}  ${g.client ?? 'unknown client'}  ${new Date(g.created_at * 1000).toLocaleString()}${g.can_send ? '  [can send]' : ''}`)
     for (const c of listGrantChats(g.id)) console.log(`    ${c.kind.padEnd(10)} ${c.name ?? ''}  (${c.id})`)
+    const hooks = db.query<{ id: string; chat_id: string; url: string; disabled_at: number | null }, [string]>(
+      'SELECT id, chat_id, url, disabled_at FROM webhooks WHERE grant_id = ?',
+    ).all(g.id)
+    for (const h of hooks) console.log(`    webhook    ${h.chat_id} -> ${h.url}${h.disabled_at ? '  [disabled]' : ''}  (${h.id})`)
   }
 }

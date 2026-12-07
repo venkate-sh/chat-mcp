@@ -5,7 +5,7 @@ import { renderConsentPage, renderDonePage, type PageProps } from './consent-pag
 import { db, isShareableChat, listPickerChats, revokeGrant, shareableChatCount } from './db'
 import { checkCsrf, csrfToken, getSession, sessionCookie } from './session'
 import { randomToken, sha256 } from './util'
-import { chatPreview, ensureHistoryAll, getWaState, historySeen } from './whatsapp'
+import { chatPreview, ensureHistoryAll, getWaState, historySeen, wakeForPairing } from './whatsapp'
 
 const ACCESS_TTL = 60 * 60 // 1 hour
 const REFRESH_TTL = 30 * 24 * 60 * 60 // 30 days
@@ -172,6 +172,7 @@ export function authorizePage(req: Request) {
   const v = validate(params)
   if ('error' in v) return v.error
   // The cookie only ties the form token to this browser (CSRF protection); it is issued to anyone who opens the page.
+  wakeForPairing() // if pairing went idle, start it so the page gets a QR code
   const existing = getSession(req)
   const fresh = existing ? null : sessionCookie()
   const res = page({ step: getWaState().status === 'open' ? 'choose' : 'link', params, client: v.client, csrf: csrfToken(existing ?? fresh!.id) })
@@ -181,6 +182,7 @@ export function authorizePage(req: Request) {
 
 export async function authorizeStatus(req: Request) {
   if (!getSession(req)) return json({ error: 'unauthorized' }, 401)
+  wakeForPairing() // the page is still open: keep QR codes coming
   const s = getWaState()
   const qrSvg = s.qr ? await QRCode.toString(s.qr, { type: 'svg', margin: 0, errorCorrectionLevel: 'L' }) : null
   const stats = { chats: shareableChatCount(), messages: historySeen() }
@@ -335,6 +337,6 @@ const html = (body: string, status = 200) =>
       'x-frame-options': 'DENY',
       'referrer-policy': 'no-referrer',
       'content-security-policy':
-        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'",
+        "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'",
     },
   })

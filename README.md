@@ -21,9 +21,16 @@ Photos, videos, voice notes and documents are not downloaded ahead of time. Mess
 
 If you unlink the server from your phone, the next connect shows a fresh QR code.
 
+New links pair as Chrome (like WhatsApp Web): WhatsApp refuses new "Desktop" companions. If nobody scans the QR code, pairing goes idle until the connect page is opened again.
+
+**Webhooks.** An agent can call `subscribe_chat(chat_id, url)` to have every new message, edit and deletion in a chat it can read POSTed to `url` as JSON (`{event, subscription_id, chat_id, message}`, same message shape as `get_messages`). History fetched from the phone is not sent. Requests carry `x-chat-mcp-timestamp` and `x-chat-mcp-signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">`, keyed with the secret returned by `subscribe_chat`. URLs must be https, or plain http to localhost / the tailnet. Failed deliveries are retried (2s, 15s, 60s); after 20 failures in a row the subscription is disabled. `list_subscriptions` and `unsubscribe` manage them, and they are deleted when the agent disconnects. Your own messages are only sent with `include_own: true`.
+
 - Data lives in `data/`: `whatsapp.db` (messages of granted chats, plus chat and contact names), `auth/` (WhatsApp session, which gives full access to your account).
 - `bun run grants` lists connected agents and what they can see; `bun run grants revoke <id>` cuts one off and deletes what only it could see.
 - `bun test` runs the test suite against a fake WhatsApp socket and phone.
+- `bun run health` checks the service, WhatsApp connection, tailnet HTTPS and that nothing is stored for ungranted chats; restarts the service if it is down. `/health` on the server returns the same status as JSON (no message content).
+
+**Running on this machine.** `~/.config/systemd/user/chat-mcp.service` runs the server (log: `~/.local/state/chat-mcp/server.log`), published with `sudo tailscale serve --bg --https=8796 http://127.0.0.1:8796`. `chat-mcp-health.timer` runs `bun run health` hourly and appends a JSON line to `~/.local/state/chat-mcp/health.jsonl`; failures also raise a desktop notification.
 
 Env: `PORT`, `HOST` (default `127.0.0.1`), `PUBLIC_URL` (set when exposing through a tunnel), `DATA_DIR`. The server listens on localhost; `sudo tailscale serve --bg $PORT` publishes it over HTTPS to your tailnet (MCP clients require HTTPS for non-localhost OAuth), and `.env` sets `PUBLIC_URL` to that address. There is no password: anyone on your tailnet can open the connect page. Disable with `sudo tailscale serve --https=443 off`.
 

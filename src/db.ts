@@ -69,6 +69,27 @@ db.run(`
     code_challenge TEXT NOT NULL,
     expires_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS webhooks (
+    id TEXT PRIMARY KEY,
+    grant_id TEXT NOT NULL REFERENCES grants(id),
+    chat_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    secret TEXT NOT NULL,
+    include_own INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    failures INTEGER NOT NULL DEFAULT 0,    -- consecutive failed deliveries
+    last_error TEXT,
+    last_delivered_at INTEGER,
+    disabled_at INTEGER                     -- set after too many failures
+  );
+  CREATE TABLE IF NOT EXISTS poll_votes (
+    chat_id TEXT NOT NULL,
+    poll_id TEXT NOT NULL,
+    voter_id TEXT NOT NULL,
+    options TEXT NOT NULL,                  -- JSON array of selected option names (empty: vote withdrawn)
+    ts INTEGER NOT NULL,                    -- sender timestamp (ms) of the latest vote
+    PRIMARY KEY (chat_id, poll_id, voter_id)
+  );
   CREATE TABLE IF NOT EXISTS tokens (
     token_hash TEXT PRIMARY KEY,
     grant_id TEXT NOT NULL REFERENCES grants(id),
@@ -95,6 +116,12 @@ addColumn('chats', 'anchor_id', 'TEXT')
 addColumn('chats', 'anchor_jid', 'TEXT')
 addColumn('chats', 'anchor_from_me', 'INTEGER')
 addColumn('chats', 'anchor_ts', 'INTEGER')
+
+// Encrypted vote/RSVP envelopes stored by earlier versions; they are recorded as votes, not messages.
+db.run("DELETE FROM messages WHERE type IN ('pollUpdate', 'encEventResponse', 'encReaction', 'encComment', 'secretEncrypted')")
+// Votes recorded with an empty voter by an earlier version (WhatsApp sends '' for unset key fields): in a DM the
+// voter can only be the other person.
+db.run("UPDATE OR IGNORE poll_votes SET voter_id = chat_id WHERE voter_id = '' AND chat_id NOT LIKE '%@g.us'")
 
 /** Message types only WhatsApp Business accounts can send. */
 export const BUSINESS_MESSAGE_TYPES = ['template', 'interactive', 'buttons', 'list', 'highlyStructured', 'product', 'order', 'invoice']
@@ -135,6 +162,7 @@ export function grantedChatIds(): string[] {
 /** Deletes messages of every chat no live grant covers. Returns how many were removed. */
 export function purgeUngrantedMessages(): number {
   const { changes } = db.run(`DELETE FROM messages WHERE chat_id NOT IN (${LIVE_CHATS})`)
+  db.run(`DELETE FROM poll_votes WHERE chat_id NOT IN (${LIVE_CHATS})`)
   if (changes) db.run('PRAGMA wal_checkpoint(TRUNCATE)') // drop old copies of those pages from the WAL too
   return changes
 }
@@ -154,8 +182,43 @@ export function revokeGrant(id: string): boolean {
   const { changes } = db.run('UPDATE grants SET revoked_at = unixepoch() WHERE id = ? AND revoked_at IS NULL', [id])
   db.run('DELETE FROM tokens WHERE grant_id = ?', [id])
   db.run('DELETE FROM auth_codes WHERE grant_id = ?', [id])
+  db.run('DELETE FROM webhooks WHERE grant_id = ?', [id])
   purgeUngrantedMessages()
   return changes > 0
+}
+
+/**
+ * Takes one chat away from a connection (chats can only be removed, never added, after approval). Its webhooks
+ * for that chat go too, and messages no other connection covers are deleted. A connection left with no chats
+ * is disconnected. Returns false if the grant didn't include the chat.
+ */
+export function removeChatFromGrant(grantId: string, chatId: string): boolean {
+  const { changes } = db.run('DELETE FROM grant_chats WHERE grant_id = ? AND chat_id = ?', [grantId, chatId])
+  if (!changes) return false
+  db.run('DELETE FROM webhooks WHERE grant_id = ? AND chat_id = ?', [grantId, chatId])
+  const left = db.query('SELECT 1 FROM grant_chats WHERE grant_id = ? LIMIT 1').get(grantId)
+  if (!left) revokeGrant(grantId)
+  else purgeUngrantedMessages()
+  return true
+}
+
+/** Takes away a connection's permission to send. There is deliberately no way back except a new approval. */
+export function disableSending(grantId: string): boolean {
+  return db.run('UPDATE grants SET can_send = 0 WHERE id = ? AND can_send = 1 AND revoked_at IS NULL', [grantId]).changes > 0
+}
+
+export type LiveGrant = { id: string; client: string | null; can_send: number; created_at: number; last_used_at: number | null }
+
+/** Connections that are still usable, newest first. */
+export function liveGrants(): LiveGrant[] {
+  return db
+    .query<LiveGrant, []>(
+      `SELECT g.id, c.name AS client, g.can_send, g.created_at,
+              (SELECT MAX(t.expires_at) FROM tokens t WHERE t.grant_id = g.id AND t.kind = 'access') - 3600 AS last_used_at
+       FROM grants g JOIN oauth_clients c ON c.id = g.client_id
+       WHERE ${LIVE_GRANT} ORDER BY g.created_at DESC`,
+    )
+    .all()
 }
 
 /** Expire dead grants and purge what they leave behind. Run at startup and periodically. */
@@ -163,6 +226,7 @@ export function sweep(): { expired: string[]; purged: number } {
   const expired = expireDeadGrants()
   db.run('DELETE FROM tokens WHERE expires_at <= unixepoch()')
   db.run('DELETE FROM auth_codes WHERE expires_at <= unixepoch()')
+  db.run(`DELETE FROM webhooks WHERE grant_id NOT IN (SELECT g.id FROM grants g WHERE ${LIVE_GRANT})`)
   return { expired, purged: purgeUngrantedMessages() }
 }
 
@@ -210,8 +274,10 @@ export function touchChat(chatId: string, kind: ChatKind, ts: number, key: { id:
   touchChatStmt.run({ id: chatId, kind, ts, anchorId: key.id, anchorJid: key.remoteJid, anchorFromMe: key.fromMe ? 1 : 0 })
 }
 
-export function saveMessage(m: StoredMessage) {
+/** Stores (or updates) a message. Returns true when it wasn't stored before. */
+export function saveMessage(m: StoredMessage): boolean {
   const { media, ...rest } = m
+  const existed = !!db.query('SELECT 1 FROM messages WHERE chat_id = ? AND id = ?').get(m.chatId, m.id)
   insertMessage.run({
     ...rest,
     fromMe: m.fromMe ? 1 : 0,
@@ -220,6 +286,7 @@ export function saveMessage(m: StoredMessage) {
     mediaSeconds: media?.seconds ?? null,
     mediaName: media?.name ?? null,
   })
+  return !existed
 }
 
 /** Newest message key seen in a chat, kept even when its messages aren't stored. */
@@ -291,8 +358,12 @@ export const addAlias = db.transaction((lid: string, pn: string) => {
   db.run('UPDATE OR IGNORE messages SET chat_id = ? WHERE chat_id = ?', [pn, lid])
   db.run('DELETE FROM messages WHERE chat_id = ?', [lid])
   db.run('UPDATE messages SET sender_id = ? WHERE sender_id = ?', [pn, lid])
+  db.run('UPDATE OR IGNORE poll_votes SET chat_id = ? WHERE chat_id = ?', [pn, lid])
+  db.run('UPDATE OR IGNORE poll_votes SET voter_id = ? WHERE voter_id = ?', [pn, lid])
+  db.run('DELETE FROM poll_votes WHERE chat_id = ? OR voter_id = ?', [lid, lid])
   db.run('UPDATE OR IGNORE grant_chats SET chat_id = ? WHERE chat_id = ?', [pn, lid])
   db.run('DELETE FROM grant_chats WHERE chat_id = ?', [lid])
+  db.run('UPDATE webhooks SET chat_id = ? WHERE chat_id = ?', [pn, lid])
 
   const lidContact = db.query<{ saved_name: string | null; push_name: string | null; verified_name: string | null }, [string]>(
     'SELECT saved_name, push_name, verified_name FROM contacts WHERE id = ?',
@@ -389,6 +460,10 @@ export function getMessages(chatId: string, opts: { limit: number; before?: numb
   return rows.reverse()
 }
 
+export function getMessage(chatId: string, id: string): MessageRow | null {
+  return db.query<MessageRow, [string, string]>(`${messageSelect} WHERE m.chat_id = ? AND m.id = ?`).get(chatId, id) ?? null
+}
+
 /** Whether any stored message comes before `key` (and after `after`, if given). */
 export function hasStoredBefore(chatId: string, key: MessageKey, after?: number): boolean {
   return !!db
@@ -431,6 +506,32 @@ export function chatKindOf(chatId: string): ChatKind | null {
 /** The stored WhatsApp message, as Baileys JSON (used to download its media). */
 export function rawMessage(chatId: string, id: string): string | null {
   return db.query<{ raw: string | null }, [string, string]>('SELECT raw FROM messages WHERE chat_id = ? AND id = ?').get(chatId, id)?.raw ?? null
+}
+
+/** A stored message by id alone (Baileys asks by key, whose JID may be in @lid or phone form). */
+export function rawMessageById(id: string): { chat_id: string; raw: string } | null {
+  return db.query<{ chat_id: string; raw: string }, [string]>('SELECT chat_id, raw FROM messages WHERE id = ? AND raw IS NOT NULL LIMIT 1').get(id) ?? null
+}
+
+/** Records a voter's current choice; an older vote (by sender time) never overwrites a newer one. */
+export function savePollVote(chatId: string, pollId: string, voterId: string, options: string[], ts: number) {
+  db.run(
+    `INSERT INTO poll_votes (chat_id, poll_id, voter_id, options, ts) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (chat_id, poll_id, voter_id) DO UPDATE SET options = excluded.options, ts = excluded.ts
+     WHERE excluded.ts >= poll_votes.ts`,
+    [chatId, pollId, voterId, JSON.stringify(options), ts],
+  )
+}
+
+export type PollVoteRow = { voter_id: string; voter: string; options: string; ts: number }
+
+export function pollVotes(chatId: string, pollId: string): PollVoteRow[] {
+  return db
+    .query<PollVoteRow, [string, string]>(
+      `SELECT v.voter_id, COALESCE(ct.saved_name, ct.push_name, ct.verified_name, v.voter_id) AS voter, v.options, v.ts
+       FROM poll_votes v LEFT JOIN contacts ct ON ct.id = v.voter_id WHERE v.chat_id = ? AND v.poll_id = ? ORDER BY v.ts, v.rowid`,
+    )
+    .all(chatId, pollId)
 }
 
 export function updateRawMessage(chatId: string, id: string, raw: string) {

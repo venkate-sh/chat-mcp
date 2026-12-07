@@ -1,6 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { proto, type WAMessage } from 'baileys'
+import { generateWAMessageContent, proto, type WAMessage } from 'baileys'
 import { EventEmitter } from 'node:events'
 import { PUBLIC_URL } from '../src/config'
 import { db } from '../src/db'
@@ -23,7 +23,8 @@ export function textMsg(chat: string, text: string, ts: number, extra: Partial<W
 }
 
 export function imageMsg(chat: string, ts: number, size = 1234): WAMessage {
-  return {
+  // A protobuf instance, as Baileys delivers it (its toJSON writes bytes as base64: storage must cope).
+  return proto.WebMessageInfo.fromObject({
     key: { remoteJid: chat, id: uid('IMG'), fromMe: false },
     message: {
       imageMessage: {
@@ -31,23 +32,23 @@ export function imageMsg(chat: string, ts: number, size = 1234): WAMessage {
         mimetype: 'image/jpeg',
         fileLength: size,
         caption: 'look at this',
-        mediaKey: new Uint8Array(32),
+        mediaKey: new Uint8Array(32).fill(7),
         directPath: '/v/fake',
       },
     },
     messageTimestamp: ts,
     pushName: 'Friend',
-  } as unknown as WAMessage
+  }) as unknown as WAMessage
 }
 
 export function videoMsg(chat: string, ts: number): WAMessage {
-  return {
+  return proto.WebMessageInfo.fromObject({
     key: { remoteJid: chat, id: uid('VID'), fromMe: false },
     message: {
-      videoMessage: { url: 'https://mmg.whatsapp.net/v', mimetype: 'video/mp4', fileLength: 50_000_000, seconds: 42, mediaKey: new Uint8Array(32), directPath: '/v/x' },
+      videoMessage: { url: 'https://mmg.whatsapp.net/v', mimetype: 'video/mp4', fileLength: 50_000_000, seconds: 42, mediaKey: new Uint8Array(32).fill(7), directPath: '/v/x' },
     },
     messageTimestamp: ts,
-  } as unknown as WAMessage
+  }) as unknown as WAMessage
 }
 
 /**
@@ -114,8 +115,37 @@ export class FakeWhatsApp {
     return 'req'
   }
 
-  async sendMessage(chat: string, content: { text: string }) {
-    const m = textMsg(chat, content.text, Math.floor(Date.now() / 1000), { fromMe: true })
+  sentOptions: any[] = []
+  uploads: { kind: string; bytes: Buffer; content: any }[] = []
+  async sendMessage(chat: string, content: any, options: any = {}) {
+    this.sentOptions.push(options)
+    if (content.text !== undefined) {
+      const m = textMsg(chat, content.text, Math.floor(Date.now() / 1000), { fromMe: true })
+      this.sent.push(m)
+      return m
+    }
+    const media = (['image', 'video', 'audio', 'document', 'sticker'] as const).find(k => content[k])
+    let message: any
+    if (media) {
+      // Media would be uploaded to WhatsApp's CDN; record what would be sent instead.
+      this.uploads.push({ kind: media, bytes: Buffer.from(content[media]), content })
+      message = proto.Message.fromObject({
+        [`${media}Message`]: {
+          mimetype: content.mimetype,
+          fileLength: content[media].length,
+          caption: content.caption,
+          fileName: content.fileName,
+          ptt: content.ptt,
+          mediaKey: new Uint8Array(32).fill(7),
+          url: 'https://mmg.whatsapp.net/sent',
+          directPath: '/v/sent',
+        },
+      })
+    } else {
+      // Built by Baileys itself, so polls, events, locations and contacts have the shape a real send produces.
+      message = await generateWAMessageContent(content, {} as any)
+    }
+    const m = { key: { remoteJid: chat, id: uid('POLL'), fromMe: true }, message, messageTimestamp: Math.floor(Date.now() / 1000) } as WAMessage
     this.sent.push(m)
     return m
   }
