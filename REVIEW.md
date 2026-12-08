@@ -126,7 +126,7 @@ Merged from six independent reviews of `grant-scoped-storage`: ingestion and ide
 - [ ] **Tests**
   - [x] Order-dependent: re-attaching the shared fake socket triples its listeners.
   - [ ] Fixed sleeps.
-  - [ ] Random port without a check.
+  - [x] Random port without a check. *Now an OS-assigned free port.*
   - [ ] Temp directories never cleaned up.
   - [ ] Tests not typechecked.
 - [ ] 22 of 30 security mutants survived. Add tests for:

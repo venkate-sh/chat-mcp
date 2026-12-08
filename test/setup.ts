@@ -4,7 +4,11 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const port = 41000 + Math.floor(Math.random() * 4000)
+// Ask the OS for a free port (bind to 0, read it, release it) instead of guessing one: a guessed port can collide
+// with another `bun test` running on this machine. The server needs it before src/config.ts is imported.
+const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() })
+const port = probe.port
+probe.stop(true)
 process.env.DATA_DIR = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'chat-mcp-test-'))
 process.env.PORT = String(port)
 process.env.PUBLIC_URL = `http://localhost:${port}`
