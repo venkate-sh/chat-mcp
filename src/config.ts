@@ -1,3 +1,7 @@
+// Messages and WhatsApp credentials live in DATA_DIR: every file this process creates is readable by its owner only.
+// Set here because every module that writes files imports this one first.
+process.umask(0o077)
+
 export const DATA_DIR = process.env.DATA_DIR ?? 'data'
 export const PORT = Number(process.env.PORT ?? 3000)
 export const HOST = process.env.HOST ?? '127.0.0.1'

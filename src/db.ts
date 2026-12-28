@@ -400,10 +400,16 @@ export function pnForLid(lid: string): string | null {
   return db.query<{ pn: string }, [string]>('SELECT pn FROM jid_aliases WHERE lid = ?').get(lid)?.pn ?? null
 }
 
-/** Record that a @lid and a phone-number JID are the same person, and fold any rows stored under the lid. */
-export const addAlias = db.transaction((lid: string, pn: string) => {
+/**
+ * Record that a @lid and a phone-number JID are the same person, and fold any rows stored under the lid.
+ * Links are permanent and move chat grants, so the first one wins: a lid already linked elsewhere, or a number
+ * that already has another lid, is refused (a forged link must not merge two people). Returns false if refused.
+ */
+export const addAlias = db.transaction((lid: string, pn: string): boolean => {
+  const known = db.query<{ lid: string; pn: string }, [string, string]>('SELECT lid, pn FROM jid_aliases WHERE lid = ? OR pn = ?').all(lid, pn)
+  if (known.some(k => k.lid !== lid || k.pn !== pn)) return false
   const { changes } = db.run('INSERT OR IGNORE INTO jid_aliases (lid, pn) VALUES (?, ?)', [lid, pn])
-  if (!changes) return
+  if (!changes) return true
 
   const lidChat = db.query<{ kind: ChatKind; name: string | null; last_message_at: number | null; is_business: number }, [string]>(
     'SELECT kind, name, last_message_at, is_business FROM chats WHERE id = ?',
@@ -450,6 +456,7 @@ export const addAlias = db.transaction((lid: string, pn: string) => {
     upsertContact(pn, lidContact.saved_name, lidContact.push_name, lidContact.verified_name)
     db.run('DELETE FROM contacts WHERE id = ?', [lid])
   }
+  return true
 })
 
 // ---- read side (used by the consent page and MCP tools) ----

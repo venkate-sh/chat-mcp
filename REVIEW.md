@@ -46,7 +46,7 @@ Merged from six independent reviews of `grant-scoped-storage`: ingestion and ide
 
 - [ ] **Baileys drops history it has already delivered on the same socket** (the `historyCache` in its event buffer). Re-granting a chat, or approving chats right after pairing, fetches nothing and the chat is wrongly marked exhausted. Process on-demand syncs ourselves: `shouldSyncHistoryMessage` false for ON_DEMAND, plus `downloadAndProcessHistorySyncNotification`.
 - [ ] Any on-demand reply is credited to the request in flight, even a late reply for another chat. Correlate replies with requests (request id vs `peerDataRequestSessionId`), or accept only replies with messages for that chat.
-- [ ] "No more history" is in memory only, with a 30-minute TTL. Persist it.
+- [ ] "No more history" is in memory only, with a 30-minute TTL. Persist it. *Seen in practice, Dec 8-28: 79 of 80 history requests re-asked for one chat from the same message and added nothing.*
 - [ ] History requests fire on every `open`, before catch-up finishes, and an offline phone blocks the queue for 15 s per chat. Start after catch-up and stop after the first unanswered request.
 - [ ] **Votes**
   - [ ] Two votes in one event-buffer flush: the second `pollUpdates` replaces the first.
@@ -56,13 +56,13 @@ Merged from six independent reviews of `grant-scoped-storage`: ingestion and ide
 - [ ] **@lid identity**
   - [ ] `lidPnMappings` never reaches `storeHistory`. Learn `(c.id, c.lid)` from contacts and `(c.id, c.lidJid)` from chats, and fall back to `signalRepository.lidMapping`. *Partly done: both pairs are now learned from history; the `signalRepository` fallback is still open.*
   - [ ] `addAlias` does not carry the history anchor, and the in-memory maps stay keyed by the LID.
-  - [ ] Register our own lid→pn from `sock.user`, and refuse an alias that maps our LID to someone else.
+  - [x] Register our own lid→pn from `sock.user`, and refuse an alias that maps our LID to someone else.
   - [ ] Tagged JIDs (`mentions`) are not canonicalised or rewritten by `addAlias`.
   - [ ] MCP tools reject a LID `chat_id` after it has been merged into the phone chat. Resolve it through `pnForLid`.
 - [ ] **Events**
   - [x] Webhooks skip messages delivered after a disconnect of more than 2 minutes (Baileys tags the backlog `append`). Announce every newly stored upsert.
   - [x] One "delete for everyone" produces two `delete` events. Announce only when the row actually flips to deleted.
-  - [ ] Offline catch-up stalls after 100 pending stanzas (Baileys #2954) while `/health` stays green. Watch `receivedPendingNotifications`.
+  - [ ] Offline catch-up stalls after 100 pending stanzas (Baileys #2954) while `/health` stays green. Watch `receivedPendingNotifications`. *The stall was fixed upstream (#2926), after 7.1.1; we now run 7.3.1. `/health` still doesn't watch it.*
 - [ ] Edits update only `text`, so a cancelled event or an edited poll keeps the old definition, and encrypted edits (`messages.update` with `editedMessage`) are ignored.
 - [ ] Re-consent does not replace an earlier grant of the same client: the old chats and tokens stay live for up to 30 days.
 - [x] `/revoke` without `client_id` returns 200 and does nothing. Public clients may omit it.
@@ -136,7 +136,7 @@ Merged from six independent reviews of `grant-scoped-storage`: ingestion and ide
   - [ ] Backoff and fatal codes.
   - [ ] `/health` invariants.
   - [ ] A migration from an old schema.
-- [ ] Data files are world-readable (`whatsapp.db` 644, `creds.json` 664, `data/` 775). Use umask 077.
+- [x] Data files are world-readable (`whatsapp.db` 644, `creds.json` 664, `data/` 775). Use umask 077.
 - [ ] **Refactor**
   - [ ] Split `whatsapp.ts` (900+ lines).
   - [ ] `db.ts` without import side effects.

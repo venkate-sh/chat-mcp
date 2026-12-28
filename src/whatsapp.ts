@@ -81,11 +81,33 @@ function chatKind(jid: string): store.ChatKind {
   return 'dm'
 }
 
+/** Our own ids, from the login credentials: the only trusted source for who we are. */
+const self = { pn: null as string | null, lid: null as string | null }
+
+function rememberSelf(user: WASocket['user']) {
+  if (!user?.id) return
+  self.pn = jidNormalizedUser(user.id)
+  self.lid = user.lid ? jidNormalizedUser(user.lid) : null
+  if (self.lid) store.addAlias(self.lid, self.pn)
+}
+
+const refusedLinks = new Set<string>() // logged once each
+
+/** Links a @lid to a phone number, unless it contradicts a known link or claims to be us. */
+function link(lid: string, pn: string) {
+  const claimsUs = (lid === self.lid) !== (pn === self.pn)
+  if (!claimsUs && store.addAlias(lid, pn)) return
+  const key = `${lid} ${pn}`
+  if (refusedLinks.has(key) || refusedLinks.size > 1000) return
+  refusedLinks.add(key)
+  console.error(`Refused a conflicting identity link${claimsUs ? ' involving our own account' : ''}`)
+}
+
 /** One ID per person: prefer the phone-number JID over the anonymous @lid when we know the mapping. */
 function canonical(jid: string, alt?: string | null): string {
   const id = jidNormalizedUser(jid)
   if (!isLidUser(id)) return id
-  if (alt && isPnUser(alt)) store.addAlias(id, jidNormalizedUser(alt))
+  if (alt && isPnUser(alt)) link(id, jidNormalizedUser(alt))
   return store.pnForLid(id) ?? id
 }
 
@@ -95,8 +117,8 @@ const isPersonJid = (jid?: string | null) => !!jid && (isPnUser(jidNormalizedUse
 function learnAlias(a?: string | null, b?: string | null) {
   if (!a || !b) return
   const [x, y] = [jidNormalizedUser(a), jidNormalizedUser(b)]
-  if (isLidUser(x) && isPnUser(y)) store.addAlias(x, y)
-  else if (isLidUser(y) && isPnUser(x)) store.addAlias(y, x)
+  if (isLidUser(x) && isPnUser(y)) link(x, y)
+  else if (isLidUser(y) && isPnUser(x)) link(y, x)
 }
 
 function textOf(content: proto.IMessage): string | null {
@@ -452,6 +474,7 @@ export function attachSocket(s: WASocket) {
   sock = s
   if (attached.has(s)) return // already listening to this socket; adding listeners again would double every event
   attached.add(s)
+  safely('own identity', () => rememberSelf(s.user)) // known from credentials before any message arrives
 
   s.ev.on('connection.update', async ({ connection, lastDisconnect, qr, reachoutTimeLock }) => {
     if (reachoutTimeLock) {
@@ -470,6 +493,7 @@ export function attachSocket(s: WASocket) {
       reconnectAttempts = 0
       state.status = 'open'
       state.qr = null
+      safely('own identity', () => rememberSelf(s.user))
       state.me = s.user ? { id: jidNormalizedUser(s.user.id), name: s.user.name ?? s.user.notify ?? null } : null
       console.log(`WhatsApp connected as ${s.user?.id}`)
       syncGroupNames(s)

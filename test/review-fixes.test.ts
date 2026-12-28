@@ -219,3 +219,43 @@ describe('other fixes', () => {
     expect(db.query('SELECT voter_id, options FROM poll_votes WHERE chat_id = ?').all(chat)).toEqual([{ voter_id: pn, options: '["B"]' }])
   })
 })
+
+describe('identity links cannot be hijacked (cf. Baileys GHSA-gr39-hf76-ppfv)', () => {
+  const newLid = () => `${Math.floor(1e13 + Math.random() * 8e13)}@lid`
+  const emit = (lid: string, pn: string) => wa.ev.emit('lid-mapping.update', { lid, pn })
+  const pnOf = (lid: string) => db.query<{ pn: string }, [string]>('SELECT pn FROM jid_aliases WHERE lid = ?').get(lid)?.pn ?? null
+
+  test('a known lid keeps its number, and a number keeps its lid', () => {
+    const [lid, pn] = [newLid(), dmJid()]
+    emit(lid, pn)
+    expect(pnOf(lid)).toBe(pn)
+    emit(lid, dmJid())
+    expect(pnOf(lid)).toBe(pn)
+    const second = newLid()
+    emit(second, pn)
+    expect(pnOf(second)).toBeNull()
+  })
+
+  test('a forged link does not merge another chat into a granted one', async () => {
+    const { chat, conn } = await granted()
+    emit(newLid(), chat) // the real link
+    const attacker = newLid()
+    emit(attacker, chat)
+    const before = messageCount(chat)
+    wa.live(textMsg(attacker, 'pretending to be them', now()))
+    expect(messageCount(chat)).toBe(before)
+    await conn.close()
+  })
+
+  test('nobody can link themselves to our own number', () => {
+    const forged = newLid()
+    emit(forged, wa.user.id.replace(/:\d+@/, '@'))
+    expect(pnOf(forged)).toBeNull()
+  })
+})
+
+test('files created by the server are readable by their owner only', async () => {
+  const { statSync } = await import('node:fs')
+  const { DATA_DIR } = await import('../src/config')
+  expect(statSync(`${DATA_DIR}/whatsapp.db`).mode & 0o077).toBe(0)
+})
